@@ -461,8 +461,20 @@ public:
     // reaching into _pendingTeleportAck directly.
     void QueueTeleportAck(WorldSession* session);
 
-    // Checks whether the given account ID belongs to a bot-hosting account.
+    // Structural bot-account boundary: a companion is only ever a character on an account that
+    // is explicitly registered in `coa_bot_accounts`. The configured name prefix is a naming
+    // convention for new accounts, never a trust signal -- a real player's account that happens
+    // to match the prefix is NOT a bot, and a character on an unregistered account can never be
+    // summoned, controlled, geared or grouped by this module.
     static bool IsBotAccountId(uint32 accountId);
+    static bool RegisterBotAccount(uint32 accountId, std::string const& source);
+    static std::vector<uint32> GetRegisteredBotAccountIds();
+
+    // Migration aid for servers that ran the prefix-only account policy: lists the accounts that
+    // match the configured prefix and registers them, but only when `confirm` is true, and only
+    // ones that were created by the module itself ("<prefix><digits>", id > 2, not the invoking
+    // account). Real player accounts are never auto-adopted.
+    void AdoptLegacyBotAccounts(ChatHandler* handler, bool confirm);
 
     // Called from a new GroupScript::OnRemoveMember hook whenever a real (non-bot) player
     // leaves/is removed from a group that leaves no real player behind -- see that hook's own

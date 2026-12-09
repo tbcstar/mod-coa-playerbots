@@ -73,6 +73,7 @@ public:
             { "despawn",      HandleBotDespawnCommand,      rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "despawnall",   HandleBotDespawnAllCommand,   rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "loginall",     HandleBotLoginAllCommand,     rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+            { "adoptbots",    HandleBotAdoptBotsCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "spawncancel",  HandleBotSpawnCancelCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "purgeall",     HandleBotPurgeAllCommand,     rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "purgecustomraces", HandleBotPurgeCustomRacesCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
@@ -164,6 +165,16 @@ public:
     static bool HandleBotSpawnCommand(ChatHandler* handler, ObjectGuid::LowType charLowGuid)
     {
         sBotMgr->SpawnBot(charLowGuid, handler);
+        return true;
+    }
+
+    // One-time migration for servers that ran the old prefix-only account policy. Dry run by
+    // default; '.botcmd adoptbots confirm' registers the module's own legacy accounts so they
+    // can be spawned again under the registered-account boundary. Accounts that are not
+    // "<prefix><digits>" (a real player who merely shares the prefix) are never adopted.
+    static bool HandleBotAdoptBotsCommand(ChatHandler* handler, Tail args)
+    {
+        sBotMgr->AdoptLegacyBotAccounts(handler, std::string(args) == "confirm");
         return true;
     }
 

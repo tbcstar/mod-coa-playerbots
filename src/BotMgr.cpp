@@ -341,38 +341,189 @@ constexpr ProfessionSkillEntry PROFESSION_SKILLS[] =
 
 }
 
-// Same account-naming convention BotSpawnRandom.cpp's FindOrCreateBotAccount uses to create
-// bot-hosting accounts ("<prefix>N") -- reused here as the one safety rail that stops
-// RestoreGroupBotsOnLogin from ever auto-logging-in some other real player's alt just because
-// it was left in a group with our commander. Case-insensitive since account names are stored
-// upper-cased by AccountMgr::CreateAccount regardless of how the prefix is cased in config.
-bool BotMgr::IsBotAccountId(uint32 accountId)
+namespace
 {
-    // AccountMgr::GetName is a synchronous login-database query. The question is asked per player in per-tick loops (the encounter director asks it
-    // twice for every online player every five seconds), and at 850 bots those queries alone took over half a second of the world thread. An account's
-    // name does not change while the server runs, so the answer is kept; accounts that could not be resolved are not remembered.
-    static std::mutex cacheMutex;
-    static std::unordered_map<uint32, bool> cache;
-    if (!accountId)
-        return false;
+// Structural bot-account boundary. `coa_bot_accounts` (characters database) is the only source
+// of truth for "this account hosts companions". `CoaBots.RandomSpawn.AccountPrefix` is a naming
+// convention for accounts this module creates, never a trust signal: a real player's account
+// whose name happens to match the prefix is NOT a bot, and a character on an unregistered
+// account can never be summoned, controlled, geared or grouped by BotMgr.
+//
+// The registry lives in the characters database (per realm) on purpose: a companion population
+// belongs to one realm, so a stale registration from a test realm cannot leak into production.
+struct BotAccountRegistry
+{
+    std::mutex mutex;
+    bool loaded = false;
+    std::unordered_set<uint32> accounts;
+};
+
+BotAccountRegistry& BotAccountRegistryRef()
+{
+    static BotAccountRegistry registry;
+    return registry;
+}
+
+// Caller must hold the registry mutex.
+void EnsureBotAccountRegistryLoaded()
+{
+    BotAccountRegistry& registry = BotAccountRegistryRef();
+    if (registry.loaded)
+        return;
+
+    CharacterDatabase.DirectExecute(
+        "CREATE TABLE IF NOT EXISTS coa_bot_accounts ("
+        "accountId INT UNSIGNED NOT NULL PRIMARY KEY, "
+        "source VARCHAR(32) NOT NULL DEFAULT '', "
+        "createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+
+    if (QueryResult result = CharacterDatabase.Query("SELECT accountId FROM coa_bot_accounts"))
     {
-        std::lock_guard<std::mutex> lock(cacheMutex);
-        auto const it = cache.find(accountId);
-        if (it != cache.end())
-            return it->second;
+        do
+        {
+            registry.accounts.insert((*result)[0].Get<uint32>());
+        } while (result->NextRow());
     }
 
-    std::string prefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
-    std::string name;
-    if (!AccountMgr::GetName(accountId, name))
+    registry.loaded = true;
+    LOG_INFO("module.coa-playerbots", "BotMgr: {} registered companion account(s) loaded.", registry.accounts.size());
+}
+} // namespace
+
+bool BotMgr::IsBotAccountId(uint32 accountId)
+{
+    // Account id 0 is "unknown" and id 1 is the realm's reserved console account -- never a bot,
+    // whatever the registry or the name prefix says.
+    if (accountId <= 1)
         return false;
-    bool const isBot = name.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), name.begin(), [](char a, char b)
+
+    BotAccountRegistry& registry = BotAccountRegistryRef();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    if (!registry.loaded)
+        EnsureBotAccountRegistryLoaded();
+    return registry.accounts.find(accountId) != registry.accounts.end();
+}
+
+bool BotMgr::RegisterBotAccount(uint32 accountId, std::string const& source)
+{
+    if (accountId <= 1)
+        return false;
+
+    BotAccountRegistry& registry = BotAccountRegistryRef();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    if (!registry.loaded)
+        EnsureBotAccountRegistryLoaded();
+    if (!registry.accounts.insert(accountId).second)
+        return false;
+
+    std::string escapedSource = source.substr(0, 32);
+    CharacterDatabase.EscapeString(escapedSource);
+    CharacterDatabase.DirectExecute(
+        "INSERT IGNORE INTO coa_bot_accounts (accountId, source) VALUES ({}, '{}')", accountId, escapedSource);
+    LOG_INFO("module.coa-playerbots", "BotMgr: registered companion account {} ({}).", accountId, source);
+    return true;
+}
+
+std::vector<uint32> BotMgr::GetRegisteredBotAccountIds()
+{
+    BotAccountRegistry& registry = BotAccountRegistryRef();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    if (!registry.loaded)
+        EnsureBotAccountRegistryLoaded();
+
+    std::vector<uint32> ids(registry.accounts.begin(), registry.accounts.end());
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+namespace
+{
+// "<prefix><digits>" with a case-insensitive prefix, matching exactly what
+// BotSpawnRandom.cpp's FindOrCreateBotAccount creates. Anything else -- including a real player
+// who merely picked a name starting with the prefix -- is not adopted.
+bool LooksLikeModuleCreatedBotAccount(std::string const& username, std::string const& prefix)
+{
+    if (prefix.empty() || username.size() <= prefix.size())
+        return false;
+
+    auto lower = [](char c) { return char(std::tolower(static_cast<unsigned char>(c))); };
+    for (std::size_t i = 0; i < prefix.size(); ++i)
+        if (lower(username[i]) != lower(prefix[i]))
+            return false;
+
+    for (std::size_t i = prefix.size(); i < username.size(); ++i)
+        if (!std::isdigit(static_cast<unsigned char>(username[i])))
+            return false;
+
+    return true;
+}
+} // namespace
+
+void BotMgr::AdoptLegacyBotAccounts(ChatHandler* handler, bool confirm)
+{
+    std::string const prefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
+
+    uint32 invokingAccount = 0;
+    if (handler && handler->GetSession())
+        invokingAccount = handler->GetSession()->GetAccountId();
+
+    QueryResult result = LoginDatabase.Query(
+        "SELECT id, username FROM account WHERE id > 2 AND username LIKE '{}%' ORDER BY id", prefix);
+    if (!result)
     {
-        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-    });
-    std::lock_guard<std::mutex> lock(cacheMutex);
-    cache[accountId] = isBot;
-    return isBot;
+        if (handler)
+            handler->SendSysMessage("BotMgr: no legacy accounts match the configured prefix; nothing to adopt.");
+        return;
+    }
+
+    uint32 matched = 0;
+    uint32 adopted = 0;
+    uint32 skipped = 0;
+    std::vector<std::string> preview;
+
+    do
+    {
+        Field* fields = result->Fetch();
+        uint32 const accountId = fields[0].Get<uint32>();
+        std::string const username = fields[1].Get<std::string>();
+
+        if (!LooksLikeModuleCreatedBotAccount(username, prefix) || accountId == invokingAccount
+            || IsBotAccountId(accountId))
+        {
+            ++skipped;
+            continue;
+        }
+
+        ++matched;
+        if (confirm)
+        {
+            if (RegisterBotAccount(accountId, "adopted"))
+                ++adopted;
+        }
+        else if (preview.size() < 20)
+            preview.push_back(Acore::StringFormat("{} (id {})", username, accountId));
+    } while (result->NextRow());
+
+    LOG_INFO("module.coa-playerbots", "BotMgr: legacy account adoption {} - matched {}, adopted {}, skipped {}.",
+        confirm ? "run" : "dry-run", matched, adopted, skipped);
+
+    if (!handler)
+        return;
+
+    if (confirm)
+    {
+        handler->PSendSysMessage("BotMgr: adopted {} of {} matching legacy bot account(s); {} skipped (already "
+            "registered, not module-created, or the invoking account).", adopted, matched, skipped);
+        return;
+    }
+
+    handler->PSendSysMessage("BotMgr: dry run - {} account(s) match the prefix and are not registered yet, {} skipped.",
+        matched, skipped);
+    for (std::string const& line : preview)
+        handler->PSendSysMessage("  {}", line);
+    if (matched > preview.size())
+        handler->PSendSysMessage("  ... and {} more.", matched - preview.size());
+    handler->SendSysMessage("BotMgr: pass 'confirm' to register these accounts ('.botcmd adoptbots confirm').");
 }
 
 BotMgr* BotMgr::instance()
@@ -466,6 +617,34 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
     {
         if (handler)
             handler->PSendSysMessage("BotMgr: no character with guid {} found in the character cache.", charLowGuid);
+        return;
+    }
+
+    // Structural guard, not a configuration promise: every spawn path funnels through this
+    // method, so a character is only ever driven as a companion when its account is explicitly
+    // registered as a companion account. A real player's account that happens to match the
+    // configured name prefix is therefore rejected here, not merely "not selected by default".
+    if (!BotMgr::IsBotAccountId(accountId))
+    {
+        LOG_ERROR("module.coa-playerbots",
+            "[botguard] refused to spawn character {} (account {}) as a companion: the account is not a registered "
+            "companion account.", charLowGuid, accountId);
+        if (handler)
+            handler->PSendSysMessage("BotMgr: character guid {} belongs to account {}, which is not a registered companion "
+                "account; refusing to drive it as a bot.", charLowGuid, accountId);
+        return;
+    }
+
+    // Belt and braces: a registered companion account must never have a real client logged in
+    // while a bot session is created for it.
+    if (WorldSession* liveSession = sWorldSessionMgr->FindSession(accountId))
+    {
+        LOG_ERROR("module.coa-playerbots",
+            "[botguard] refused to spawn character {} (account {}): the account already has a live client session.",
+            charLowGuid, accountId);
+        if (handler)
+            handler->PSendSysMessage("BotMgr: account {} already has a live client session; refusing to spawn character "
+                "{} as a companion.", accountId, charLowGuid);
         return;
     }
 
@@ -807,11 +986,10 @@ bool BotMgr::IsProtectedBot(ObjectGuid::LowType charLowGuid) const
             std::string accountPrefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
             do
             {
-                uint32 ownerAccountId = (*friendRes)[0].Get<uint32>();
-                QueryResult botAcct = LoginDatabase.Query(
-                    "SELECT 1 FROM account WHERE id = {} AND id > 2 AND username LIKE '{}%' LIMIT 1",
-                    ownerAccountId, accountPrefix);
-                if (!botAcct)
+                // Only an account registered as a companion account is "one of ours". Any other
+                // account on a bot's friend list belongs to a real player, which protects the
+                // bot from relocation -- no login-database name matching is involved.
+                if (!BotMgr::IsBotAccountId((*friendRes)[0].Get<uint32>()))
                 {
                     facts.hasIncomingPlayerFriend = true;
                     break;
@@ -833,17 +1011,14 @@ bool BotMgr::IsProtectedBot(Player const* bot) const
 ObjectGuid::LowType BotMgr::FindEligibleOfflineBot(TeamId team, uint8 minLevel, uint8 maxLevel,
     std::unordered_set<ObjectGuid::LowType> const& excludedGuids) const
 {
-    std::string accountPrefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
-    QueryResult accounts = LoginDatabase.Query("SELECT id FROM account WHERE id > 2 AND username LIKE '{}%'", accountPrefix);
-    if (!accounts)
+    std::vector<uint32> const accountIds = GetRegisteredBotAccountIds();
+    if (accountIds.empty())
         return 0;
 
-    std::ostringstream accountIds;
-    do
-    {
-        accountIds << (*accounts)[0].Get<uint32>() << ",";
-    } while (accounts->NextRow());
-    std::string idList = accountIds.str();
+    std::ostringstream accountIdList;
+    for (uint32 accountId : accountIds)
+        accountIdList << accountId << ",";
+    std::string idList = accountIdList.str();
     idList.pop_back();
 
     std::string query = Acore::StringFormat(
@@ -2199,19 +2374,16 @@ uint32 BotMgr::DespawnAllBots()
 
 void BotMgr::PurgeCustomRaceBots(ChatHandler* handler)
 {
-    std::string accountPrefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
-    QueryResult accounts = LoginDatabase.Query("SELECT id FROM account WHERE id > 2 AND username LIKE '{}%'", accountPrefix);
-    if (!accounts)
+    std::vector<uint32> const accountIds = GetRegisteredBotAccountIds();
+    if (accountIds.empty())
     {
         if (handler)
             handler->PSendSysMessage("BotMgr: deleted 0 custom race bot(s).");
         return;
     }
     std::ostringstream accountIdList;
-    do
-    {
-        accountIdList << (*accounts)[0].Get<uint32>() << ",";
-    } while (accounts->NextRow());
+    for (uint32 accountId : accountIds)
+        accountIdList << accountId << ",";
     std::string idList = accountIdList.str();
     idList.pop_back();
 
@@ -2252,23 +2424,17 @@ void BotMgr::PurgeAllBots(ChatHandler* handler)
     // Same account lookup QueueAllBotsForAutoLogin already uses to find every bot-hosting
     // account, so this catches bots that were never logged in this session too, not just the
     // ones just despawned above.
-    std::string accountPrefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
-    QueryResult accounts = LoginDatabase.Query("SELECT id FROM account WHERE id > 2 AND username LIKE '{}%'", accountPrefix);
-    if (!accounts)
+    std::vector<uint32> const accountIds = GetRegisteredBotAccountIds();
+    if (accountIds.empty())
     {
         if (handler)
             handler->PSendSysMessage("BotMgr: no bot-hosting accounts found, nothing to purge.");
         return;
     }
 
-    std::vector<uint32> accountIds;
     std::ostringstream accountIdList;
-    do
-    {
-        uint32 accountId = (*accounts)[0].Get<uint32>();
-        accountIds.push_back(accountId);
+    for (uint32 accountId : accountIds)
         accountIdList << accountId << ",";
-    } while (accounts->NextRow());
     std::string idList = accountIdList.str();
     idList.pop_back();
 
@@ -3348,24 +3514,21 @@ void BotMgr::DoRollPass(WorldSession* session, Roll* roll)
 
 uint32 BotMgr::QueueAllBotsForAutoLogin(uint32 maxCountOverride)
 {
-    std::string accountPrefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
     uint32 maxBots = maxCountOverride > 0
         ? maxCountOverride
         : sConfigMgr->GetOption<uint32>("CoaBots.AutoLogin.MaxCount", 800);
 
-    QueryResult accounts = LoginDatabase.Query("SELECT id FROM account WHERE username LIKE '{}%'", accountPrefix);
-    if (!accounts)
+    std::vector<uint32> const accountIds = GetRegisteredBotAccountIds();
+    if (accountIds.empty())
     {
         LOG_INFO("module.coa-playerbots", "BotMgr: auto-login found no bot-hosting accounts yet.");
         return 0;
     }
 
-    std::ostringstream accountIds;
-    do
-    {
-        accountIds << (*accounts)[0].Get<uint32>() << ",";
-    } while (accounts->NextRow());
-    std::string idList = accountIds.str();
+    std::ostringstream accountIdList;
+    for (uint32 accountId : accountIds)
+        accountIdList << accountId << ",";
+    std::string idList = accountIdList.str();
     idList.pop_back();
 
     // Prioritize bots in guilds or with active gather orders, then other bots

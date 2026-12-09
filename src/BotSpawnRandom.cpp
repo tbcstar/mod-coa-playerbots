@@ -812,17 +812,11 @@ std::string Zeros(uint32 count);
 
 std::unordered_map<uint8, ClassTemplates> BuildClassTemplateRoster(bool allowTemplateSynthesis = false)
 {
-    std::string prefix = sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost");
     std::unordered_set<uint32> botAccounts;
-    QueryResult botAccountsResult = LoginDatabase.Query(
-        "SELECT id FROM account WHERE username LIKE '{}%'", prefix);
-    if (botAccountsResult)
-    {
-        do
-        {
-            botAccounts.insert((*botAccountsResult)[0].Get<uint32>());
-        } while (botAccountsResult->NextRow());
-    }
+    // Registered companion accounts only: never "an account whose name happens to match the
+    // prefix". A real player account is therefore never excluded from the template pool.
+    for (uint32 accountId : BotMgr::GetRegisteredBotAccountIds())
+        botAccounts.insert(accountId);
 
     BotAI::BotRuleset ruleset = BotAI::GetServerRuleset();
     std::string classFilter;
@@ -905,8 +899,9 @@ std::unordered_map<uint8, ClassTemplates> BuildClassTemplateRoster(bool allowTem
                 }
             }
 
-            uint32 botAccountId = FindOrCreateBotAccount(prefix, charactersPerAccount, nullptr,
-                BotCreationPolicy::Source::ExplicitAdminCommand, true);
+            uint32 botAccountId = FindOrCreateBotAccount(
+                sConfigMgr->GetOption<std::string>("CoaBots.RandomSpawn.AccountPrefix", "CoaBotHost"),
+                charactersPerAccount, nullptr, BotCreationPolicy::Source::ExplicitAdminCommand, true);
             if (!botAccountId)
                 continue;
 
@@ -1066,6 +1061,9 @@ uint32 FindOrCreateBotAccount(std::string const& prefix, uint32 charactersPerAcc
             }
             if (handler)
                 handler->PSendSysMessage("BotMgr: created bot-hosting account '{}' (id {}).", username, accountId);
+            // Structural bot-account boundary: from this point the account is a companion
+            // account, and only registered accounts can ever be spawned or controlled.
+            BotMgr::RegisterBotAccount(accountId, "random-spawn");
             s_lastBotAccountIndex = n;
             return accountId;
         }
