@@ -38,6 +38,7 @@
 #include "engine/GroupDirector.h"
 #include "Guild.h"
 #include "GuildMgr.h"
+#include "WorldSessionMgr.h"
 #include "GuildPackets.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
