@@ -786,6 +786,15 @@ void BotMgr::DoAcceptInvite(WorldSession* session)
     if (Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
     {
         LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: resolved leader '{}' (in world: {}).", leader->GetName(), leader->IsInWorld());
+        // This fork intentionally allows cross-faction grouping (AllowTwoSide.Interaction.Group=1),
+        // so a bot can accept an invite from the opposite team. Do not block it -- just leave a
+        // breadcrumb, since "why did a Horde bot join an Alliance group" is a recurring question.
+        if (leader != bot && leader->GetTeamId() != bot->GetTeamId())
+        {
+            LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+                "cross-faction invite accepted: bot '{}' (team {}) <- player '{}' (team {}).",
+                bot->GetName(), uint32(bot->GetTeamId()), leader->GetName(), uint32(leader->GetTeamId()));
+        }
         if (leader != bot && NeedsTeleportToLeader(bot, leader))
         {
             LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: teleporting bot '{}' to group leader '{}'.",
@@ -4069,7 +4078,12 @@ void BotMgr::AdaptiveUpdate(uint32 diff)
     // Population is still moving (a login queue, a login in flight, seeding): let it settle, so a
     // startup burst cannot trigger a scale-down the moment the first companions arrive.
     if (!_pendingAutoLoginQueue.empty() || !_pendingBotLogins.empty() || BotSpawn::HasPendingRandomSpawns())
+    {
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr.Adaptive: settle gate held (auto-login queue {}, pending logins {}, pending random spawns {}); re-checking next cycle.",
+            _pendingAutoLoginQueue.size(), _pendingBotLogins.size(), BotSpawn::HasPendingRandomSpawns());
         return;
+    }
 
     uint32 const target = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.TargetOnline", 50);
     if (!target)
