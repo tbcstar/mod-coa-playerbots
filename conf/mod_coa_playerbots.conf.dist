@@ -660,6 +660,18 @@ World.Performance.InterleaveWorldObjects = 0
 World.Performance.FilterSpellCandidates = 0
 CoaBots.Perf.OutputDir = "bot-performance"
 
+#
+#    CoaBots.Perf.TickGapLogMs
+#        描述：服务端卡顿取证。世界线程单 tick 间隔超过该毫秒数时，向 module.coa-playerbots
+#              日志写一行 WorldTickGap（含耗时与当时在线 bot 数）。0 = 关闭（默认）。
+#              测试服建议 200；只在排查卡顿时打开，平时保持 0，避免刷日志。
+#              注意：这不是性能直方图（那个用 CoaBots.Perf.Enable），只是低噪音的停顿打点，
+#              用来在服务端侧确认或排除“客户端记录的卡顿”。
+#        Default:     0
+#
+
+CoaBots.Perf.TickGapLogMs = 0
+
 CoaBots.Spells.OptimizeRankLookup = 1
 CoaBots.Spells.LazyCleanseScan = 1
 CoaBots.Spells.CacheLearnedRanks = 1

@@ -37,6 +37,13 @@ public:
 
     void OnUpdate(uint32 diff) override
     {
+        // Server-side stall evidence, off unless CoaBots.Perf.TickGapLogMs is positive: one line per world
+        // tick that waited longer than the threshold. This is what lets a lag report be confirmed or
+        // rejected from the server side without rebuilding; it is not a performance histogram (see Perf.*).
+        if (uint32 const tickGapLogMs = sConfigMgr->GetOption<uint32>("CoaBots.Perf.TickGapLogMs", 0); tickGapLogMs && diff > tickGapLogMs)
+            LOG_INFO("module.coa-playerbots", "WorldTickGap {} ms (online bots {})",
+                diff, sBotMgr->GetOnlineBots().size());
+
         CoaBotScheduling::BeginBudgetFrame();
         CoaBotPerf::Tick();
         CoaTraining::Update(diff);
