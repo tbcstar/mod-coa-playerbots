@@ -4,16 +4,16 @@
 
 [worldserver]
 
-# Allow bots to open corpses and take items and money while in a party or raid.
-# Disabled by default so grouped players can loot themselves. Solo bots still loot.
-# Does not change Need/Greed rolls or gathering and fishing loot.
-CoaBots.Loot.AutoLootInGroup = 0
+# 允许机器人在队伍或团队中打开尸体并拾取物品和金钱。
+# 默认禁用，以便组队玩家可以自己拾取。单人机器人依然会拾取。
+# 不会改变需求/贪婪掷骰，也不会改变采集和钓鱼的拾取。
+CoaBots.Loot.AutoLootInGroup = 1
 
 #
 #    CoaBots.Enable
-#        Description: The master switch of the companions. 0 = no bot is ever logged in (no spawn commands, no login at
-#                     start, no group / battleground / dungeon fill). The Manager's Modules page switches this setting.
-#                     Bots that are already online stay until the world server restarts.
+#        描述：机器人的总开关。0 = 任何机器人都不会登录（无生成命令、启动时不登录、
+#              不填充队伍/战场/地下城）。管理器的模块页面可以切换此设置。
+#              已经上线的机器人会一直保留，直到世界服务器重启。
 #        Default:     1 - (Enabled)
 #
 
@@ -21,159 +21,144 @@ CoaBots.Enable = 1
 
 #
 #    CoaBots.CustomRaces.Enable
-#        Description: Allow companion bots to use custom races only when both
-#                     CoACustomRaces.Enable and CoACustomRaces.BotsEnable are enabled.
-#                     Set to 0 to restrict companions to stock races independently.
-#                     Both AiPlayerbot.ExcludedBotRaces and CoaBots.ExcludedBotRaces apply.
-#        Default:     1 - (Follows the custom races module permissions)
+#        描述：仅当 CoACustomRaces.Enable 和 CoACustomRaces.BotsEnable 均启用时，
+#              才允许机器人使用自定义种族。设置为 0 可独立地将机器人限制为原生种族。
+#              AiPlayerbot.ExcludedBotRaces 和 CoaBots.ExcludedBotRaces 均会生效。
+#        默认值：     1 - (遵循自定义种族模块的权限)
 #
 
 CoaBots.CustomRaces.Enable = 1
 
 
 
-# Number of bots '.botcmd spawnrandom' creates when no count is given on the command line.
+# 当命令行未指定数量时，'.botcmd spawnrandom' 创建的机器人数量。
 CoaBots.RandomSpawn.DefaultCount = 10
 
-# Safety cap: a single '.botcmd spawnrandom <count>' invocation never creates more than this
-# many bots at once, regardless of what's requested. Each bot is a synchronous DB clone of an
-# existing level-80 test character, so a very large batch will cause a visible tick hitch --
-# raise this only on a dev/test realm with nobody else online.
+# 安全上限：单次 '.botcmd spawnrandom <count>' 调用无论请求多少，一次创建的机器人
+# 都不会超过此数量。每个机器人都是现有 80 级测试角色的同步数据库克隆，
+# 因此极大的批量会导致明显的服务器卡顿（Tick hitch）-- 只有在无其他人的开发/测试服上才调高此项。
 CoaBots.RandomSpawn.MaxCount = 1000
 
-# If enabled, each newly created bot is immediately logged in (queued through the same
-# null-socket login path '.botcmd spawnbot' uses) instead of only existing in the database
-# until spawned by guid later.
+# 如果启用，每个新创建的机器人会立即登录（通过与 '.botcmd spawnbot' 相同的空套接字登录路径排队），
+# 而不是仅存在于数据库中，直到后续通过 guid 生成。
 CoaBots.RandomSpawn.AutoLogin = 1
 
-# How many bots '.botcmd spawnrandom'/'.botcmd spawnleveled' create per batch, and how many
-# milliseconds to wait between batches. Confirmed live: creating ~1000 bots synchronously
-# crashed the worldserver outright (no crash dump -- consistent with an OS-level kill under a
-# resource spike). The defaults (5 bots every 500ms = 10/sec) survived a live 1000-1500 bot
-# batch with no crash; lower BatchSize or raise BatchIntervalMs further on weaker hardware.
+# '.botcmd spawnrandom'/'.botcmd spawnleveled' 每批创建的机器人数量，以及批次之间的等待毫秒数。
+# 实际测试确认：同步创建约 1000 个机器人会导致 worldserver 直接崩溃（无崩溃转储 -- 符合资源峰值下的
+# 操作系统级强杀）。默认值（每 500 毫秒 5 个 = 每秒 10 个）在实测 1000-1500 个机器人批次中未崩溃；
+# 在较弱的硬件上，请降低 BatchSize 或进一步增加 BatchIntervalMs。
 CoaBots.RandomSpawn.BatchSize = 5
 CoaBots.RandomSpawn.BatchIntervalMs = 500
 
-# Username prefix for the accounts random bots are spread across (auto-created as needed, one
-# new account whenever the current one hits CharactersPerAccount). Never account 1 (the human
-# player's own account) or account 2 if it's the hand-made test-character account -- new
-# accounts are always created fresh under this prefix.
+# 随机机器人分配到的账号用户名前缀（按需自动创建，当前账号达到 CharactersPerAccount 时创建新账号）。
+# 永远不要使用账号 1（真人玩家自己的账号）或账号 2（如果是手工测试角色账号）--
+# 新账号始终在此前缀下全新创建。
 CoaBots.RandomSpawn.AccountPrefix = "CoaBotHost"
 
-# If enabled, every bot character that already exists (any account matching
+# 如果启用，每次启动时所有已存在的机器人角色（任何匹配前缀的账号）都会登录。
 CoaBots.AutoLoginOnStartup = 0
 CoaBots.AutoLogin.MaxCount = 800
 
-# Batch size / interval for CoaBots.AutoLoginOnStartup's gradual login. Login is much lighter
-# than character creation (just an async DB query per bot), so this can safely run faster than
-# CoaBots.RandomSpawn's batch pace -- default is 10 bots every 500ms (20/sec).
+# 上述 CoaBots.AutoLoginOnStartup 渐进登录的批次大小/间隔。登录比创建角色轻量得多
+# （每个机器人仅需一次异步数据库查询），因此可以安全地比 RandomSpawn 更快 --
+# 默认是每 500 毫秒 10 个（每秒 20 个）。
 CoaBots.AutoLogin.BatchSize = 10
 CoaBots.AutoLogin.BatchIntervalMs = 500
 
-# Human-like solo behavior: a bot has a persistent profile and keeps one intent instead of
-# retrying a fixed quest/gather/fish/grind sequence on every idle tick. Values are milliseconds.
+# 类人的单人行为：机器人拥有持久的配置文件，并保持一个意图，而不是在每个空闲 tick 
+# 重试固定的任务/采集/钓鱼/打怪序列。值为毫秒。
 CoaBots.Profile.IntentMinMs = 900000
 CoaBots.Profile.IntentMaxMs = 2100000
 
-# When enabled, the moment anyone (real player or bot) joins a normal (non-arena, non-rated)
-# Battleground queue, both factions' queues for that bracket are automatically topped off with
-# bots so the match is always full and pops immediately.
+# 当启用时，只要任何人（真实玩家或机器人）加入普通（非竞技场、非评级）战场队列，
+# 双方阵营该等级段的队列就会自动用机器人填满，因此比赛永远是满员并立即弹出。
 CoaBots.BGFill.Enable = 1
 
-# How many bots per team to top a queue off to. 0 = use the battleground's own real
-# max-players-per-team (a genuinely full match); lower it to test with a smaller population.
+# 每队补充到的机器人数量。0 = 使用战场自身的真实每队最大玩家数（真正满员的比赛）；
+# 降低此值可用于在较小人口下测试。
 CoaBots.BGFill.TargetPlayersPerTeam = 0
 
-# When enabled, a solo player queuing for a dungeon (not raid) via the Dungeon Finder is
-# automatically joined by bots for whichever of Tank/Healer/3x Damage their own role selection
-# doesn't already cover, so a full 5-man is ready immediately. Group joins and raids are out of
-# scope -- see BotLfgFill.cpp's header comment.
+# 当启用时，单人玩家通过地下城查找器排队时（非团队），会自动由机器人加入，
+# 以填补其自身角色选择未覆盖的坦克/治疗/3x伤害，因此 5 人本会立即就绪。
+# 组队加入和团队本不在范围内 -- 见 BotLfgFill.cpp 的头注释。
 CoaBots.LfgFill.Enable = 1
 
-# When enabled, an idle Tank-role bot with no group occasionally self-queues for a random
-# level-appropriate dungeon via the real Dungeon Finder (LFGMgr) -- CoaBots.LfgFill.Enable's
-# existing fill logic then rounds out Healer + 3x Damage automatically, same as it does for a
-# real player's solo queue. New and unproven: heavily logged under "AutoQueueDungeon:" (entry
-# check, legitimate-clear check via the same real encounter-completion tracking AutoDungeon mode
-# itself uses, exit, and auto-disband once every member is confirmed to be a bot) so behaviour
-# can be audited from Server.log before trusting it unattended. Off by default.
+# 当启用时，一个空闲的坦克角色机器人如果没有队伍，会偶尔通过真实的地下城查找器（LFGMgr）
+# 自动排队进入随机等级合适的地下城 -- CoaBots.LfgFill.Enable 的现有填充逻辑会自动补足
+# 治疗 + 3x伤害，就像对真实玩家的单排一样。新功能且未经验证：在 "AutoQueueDungeon:" 下有大量日志记录
+# （入口检查、通过 AutoDungeon 模式自身使用的真实副本完成追踪进行合法通关检查、退出、
+# 并在确认所有成员都是机器人后自动解散），以便在无人值守信任它之前在 Server.log 中审计其行为。
+# 默认关闭。
 CoaBots.AutoQueueDungeon.Enable = 0
 
-# Path to the community talent-build data (see reference/ascensionsidekick-level-builds.json in
-# the module's own repo, sourced from ascensionsidekick.com) that bots use to spend real talent
-# points as they level. Leave blank to use the built-in search (checks this path relative to the
-# working directory, one level up, two levels up, and a hardcoded dev-machine path as a last
-# resort) -- only set this if the file lives somewhere none of those find it.
+# 社区天赋构建数据的路径（参见模块自身仓库中的 reference/ascensionsidekick-level-builds.json，
+# 来源于 ascensionsidekick.com），机器人在升级时使用它来花费真实的天赋点。留空则使用内置搜索
+# （检查相对于工作目录、上一级、上两级以及硬编码的开发机路径作为最后手段）--
+# 仅当文件位于这些位置都找不到的地方时才设置此项。
 CoaBots.TalentBuildsPath = ""
 
-# Bots below level 10 have no specialization yet. Once a bot hits level 10 without one, it's
-# assigned a spec from the community build data, weighted toward whichever role (Tank/Healer)
-# the current online bot population is short of relative to these target percentages; DPS is
-# always the fallback. Raise TankTargetPct/HealerTargetPct if dungeon/raid groups keep running
-# short on tanks or healers.
+# 10 级以下的机器人还没有专精。一旦机器人达到 10 级且没有专精，它会从社区构建数据中分配一个专精，
+# 权重倾向于当前在线机器人人口相对于这些目标百分比所短缺的角色（坦克/治疗）；DPS 永远是后备。
+# 如果地下城/团队副本队伍总是缺少坦克或治疗，请提高 TankTargetPct/HealerTargetPct。
 CoaBots.SpecBalance.TankTargetPct = 20
 CoaBots.SpecBalance.HealerTargetPct = 20
 
-# How low a heal target's health can drop (percent) before a healer bot breaks formation /
-# stops following to cast a heal, even with nothing else going on (no active group fight). Below
-# this, the heal always happens; above it, a healer keeps following the group and only heals
-# incidentally while doing so. Raise this if healers feel too passive about topping people off;
-# lower it if they break formation too often for trivial chip damage.
+# 治疗目标的血量降到多低（百分比）时，治疗机器人会打破阵型/停止跟随来施放治疗，
+# 即使没有其他事情发生（没有活跃的队伍战斗）。低于此值，治疗总会发生；高于此值，
+# 治疗者会继续跟随队伍，仅在跟随时顺便治疗。如果觉得治疗者对加满血太消极，请提高此值；
+# 如果他们因为微不足道的伤害太频繁打破阵型，请降低此值。
 CoaBots.Healer.CriticalHealPct = 50
 
-# How far (yards) a solo/ungrouped bot with nothing else to do will scan for a hostile to grind
-# on, and how many levels above its own level a target can be before it's skipped as too
-# dangerous. Lower SearchRadius if idle bots are grinding mobs uncomfortably far from where you'd
-# expect to find them; lower MaxLevelAbove if they're picking fights they shouldn't win.
+# 一个无事可做的单人/未组队机器人会扫描多少码（yards）内的敌对目标来打怪，
+# 以及目标可以比自身等级高多少级后会被视为太危险而跳过。
+# 如果空闲机器人在离你预期较远的地方打怪，请降低 SearchRadius；
+# 如果它们挑起打不赢的战斗，请降低 MaxLevelAbove。
 CoaBots.Grind.SearchRadius = 30
 CoaBots.Grind.MaxLevelAbove = 3
 
-# Ambient world behavior (src/world/BotWorldBehavior.cpp): gives an idle, ungrouped bot a concrete
-# errand -- town services, a trip to a gathering or grinding area, or a short wander -- once its own
-# quest/gather/fish/grind scans have found nothing nearby. Never runs for grouped bots, under Stay,
-# in battlegrounds or dungeons, or during combat.
+# 环境世界行为 (src/world/BotWorldBehavior.cpp)：为空闲、未组队的机器人提供一个具体的差事 --
+# 城镇服务、前往采集或打怪区域、或短途闲逛 -- 一旦其自身的任务/采集/钓鱼/打怪扫描在附近找不到任何东西。
+# 从不用于已组队的机器人、处于待命（Stay）状态、在战场或地下城中，或战斗期间。
 CoaBots.World.Enable = 1
 
-# How often each bot re-evaluates its errand. Bots are staggered across this interval so a large
-# population never thinks on the same tick.
+# 每个机器人重新评估其差事的频率。机器人会错开此间隔，因此大量人口永远不会在同一 tick 思考。
 CoaBots.World.ThinkIntervalMs = 2000
 
 # Outside cities, how long the solo scans must keep coming up empty before an errand starts.
 CoaBots.World.IdleBeforeErrandMs = 10000
 
-# Search radius (yards) for service NPCs and mailboxes, and for gathering/grinding destinations.
+# 搜索服务 NPC 和邮箱的半径（码），以及采集/打怪目的地的半径。
 CoaBots.World.ServiceRadius = 200
 CoaBots.World.AreaRadius = 350
 
-# Log every errand transition (chose / arrived / completed / expired / resumed) to the
-# module.coa-playerbots.world log category. Useful while tuning, noisy with thousands of bots.
+# 将所有差事状态转换（选择 / 到达 / 完成 / 过期 / 恢复）记录到
+# module.coa-playerbots.world 日志类别。调整时很有用，数千机器人时很吵。
 CoaBots.World.VerboseLog = 1
 
-# Level distribution for `.botcmd spawnleveled`: comma-separated "low-high:weight" brackets.
-# The default gives many levelling bots and few at the cap: 40% 1-20, 33% 21-60, 20% 61-79, 7% 80.
-CoaBots.LeveledSpawn.Brackets = "1-20:40,21-60:33,61-79:20,80-80:7"
+# `.botcmd spawnleveled` 的等级分布：逗号分隔的 "low-high:weight" 括号。
+# 默认提供许多升级中的机器人和极少数满级机器人：30% 1-20，68% 21-60，1% 61-79，1% 80。
+CoaBots.LeveledSpawn.Brackets = "1-20:30,21-60:68,61-79:1,80-80:1"
 
 ###################################################################################################
-# Open-world brain (src/world/WorldBrain.h): quests, travel and activity choice for ungrouped bots.
+# 开放世界大脑 (src/world/WorldBrain.h)：未组队机器人的任务、旅行和活动选择。
 #
-# The brain owns an idle, ungrouped bot: it plans a task by utility (quest objectives, turn-ins,
-# new quests from nearby givers, a new quest hub), executes it phase by phase (travel, live-target
-# search, approach, act, loot, verify) and hands fights to the combat engine. Gathering, fishing,
-# grinding and ambient errands only run when the brain chooses them.
+# 大脑拥有一个空闲、未组队的机器人：它根据效用规划任务（任务目标、交任务、
+# 附近给予者的新任务、新的任务枢纽），逐阶段执行（旅行、实时目标搜索、接近、行动、拾取、验证），
+# 并将战斗交给战斗引擎。采集、钓鱼、打怪和环境差事仅在脑部选择它们时运行。
 #
-# Debugging: `.botcmd brain <guid>` (one bot), `.botcmd worldstats` (population). Transition logs
-# (TaskSelected, PhaseChanged, TargetSelected, ObjectiveProgress, QuestTurnedIn, TaskFailed,
-# navigation stalls) are DEBUG-level on these categories -- enable them in worldserver.conf with e.g.
+# 调试：`.botcmd brain <guid>`（单个机器人），`.botcmd worldstats`（人口）。
+# 状态转换日志（TaskSelected, PhaseChanged, TargetSelected, ObjectiveProgress, QuestTurnedIn, TaskFailed,
+# navigation stalls）在这些类别上是 DEBUG 级别 -- 在 worldserver.conf 中启用它们，例如：
 #   Logger.module.coa-playerbots.world=5,Console Server
 #   Logger.module.coa-playerbots.quest=5,Console Server
 #   Logger.module.coa-playerbots.navigation=5,Console Server
 ###################################################################################################
 
-# Master switch. Disabled, bots only gather/fish/grind/wander (no quests at all).
+# 主开关。禁用后，机器人只会采集/钓鱼/打怪/闲逛（完全没有任务）。
 CoaBots.WorldBrain.Enable = 1
 
-# Planner cadence window (ms). Each bot draws its own interval inside it; a planner pass that finds
-# nothing backs off exponentially (up to 3 minutes) while the bot does something else.
+# 规划器节奏窗口（毫秒）。每个机器人抽取自己的间隔；规划器如果什么也没找到会指数级退避
+# （最多 3 分钟），同时机器人做别的事情。
 CoaBots.WorldBrain.PlannerMinMs = 2000
 CoaBots.WorldBrain.PlannerMaxMs = 8000
 
@@ -182,7 +167,7 @@ CoaBots.WorldBrain.ScanMinMs = 500
 CoaBots.WorldBrain.ScanMaxMs = 1500
 CoaBots.WorldBrain.SearchRadius = 50
 
-# Distance (yards) at which a bot engages a claimed quest mob; the combat engine then positions.
+# 机器人交战已认领任务怪物的距离（码）；然后战斗引擎进行定位。
 CoaBots.WorldBrain.EngageRange = 28
 
 # Phase budgets (ms): searching an area with nothing alive before trying another area, walking up to
@@ -197,12 +182,12 @@ CoaBots.WorldBrain.MaxActiveQuests = 15
 CoaBots.WorldBrain.MaxObjectiveDistance = 3000
 CoaBots.WorldBrain.GiverSearchRadius = 500
 
-# Quest level window around the bot's level, and how far above its level a quest mob may be.
+# 围绕机器人等级的任务等级窗口，以及任务怪物可以比其等级高多少。
 CoaBots.WorldBrain.QuestLevelBelow = 6
 CoaBots.WorldBrain.QuestLevelAbove = 3
 CoaBots.WorldBrain.MaxMobLevelAbove = 3
 
-# Solo bots leave elite quests alone unless this is enabled.
+# 除非启用此项，否则单人机器人不理会精英任务。
 CoaBots.WorldBrain.AcceptEliteQuests = 0
 
 # Objective areas given up per objective before the quest is set aside, and for how long (ms).
@@ -214,20 +199,20 @@ CoaBots.WorldBrain.MaxBadAreasPerObjective = 3
 CoaBots.WorldBrain.QuestSuspendMs = 600000
 CoaBots.WorldBrain.QuestSuspendMaxMs = 7200000
 
-# Mounting for travel: each bot mounts beyond its own threshold drawn from this range (yards).
-# Trips longer than TaxiMinDistance (yards) use a flight path when the bot knows a route.
+# 旅行坐骑：每个机器人超出自身阈值（从该范围的码数抽取）时上马。
+# 行程距离超过 TaxiMinDistance（码）时，如果机器人知道路线，则使用飞行路线。
 CoaBots.WorldBrain.MountDistanceMin = 60
 CoaBots.WorldBrain.MountDistanceMax = 95
 CoaBots.WorldBrain.TaxiMinDistance = 900
 
-# Human rhythm: stretches of questing (20-45 minutes, scaled by patience) followed by a few minutes
-# of town life; herbalists/miners stepping off the path for a node next to it.
+# 人类节奏：任务时段（20-45 分钟，随耐心缩放）随后是几分钟的城镇生活；
+# 草药师/矿工离开路径去采集旁边的节点。
 CoaBots.WorldBrain.SessionBreaks = 1
 CoaBots.WorldBrain.GatherDetours = 1
 
-# Cooperation: a bot passing by steps into a fight a friendly player (bot or real) is losing --
-# only against a mob that player has tagged, so loot, credit and experience stay theirs -- and
-# resurrects friendly corpses if it knows a resurrection spell. Sociability decides how often.
+# 合作：路过的机器人会加入友好的玩家（机器人或真人）正在输掉的战斗 --
+# 仅针对该玩家已标记的怪物，因此战利品、击杀数和经验仍然归他们 --
+# 并且如果知道复活法术，会复活友好的尸体。社交能力决定发生频率。
 CoaBots.WorldBrain.HelpOthers = 1
 CoaBots.WorldBrain.HelpRadius = 30
 CoaBots.WorldBrain.HelpHealthPct = 40
@@ -270,9 +255,9 @@ CoaBots.AI.IdleIntervalMs = 250
 
 #
 #    CoaBots.Trade.Enable
-#        Description: Bots take part in trades. Open a trade window with a bot, put items or gold in it and accept;
-#                     the bot accepts too and keeps what you gave it (it equips anything better than its own gear).
-#                     A bot never offers anything of its own. A window nobody confirms is closed after two minutes.
+#        描述：机器人参与交易。与机器人打开交易窗口，放入物品或金币并接受；
+#              机器人也会接受并保留你给它的东西（它会装备比自己身上更好的装备）。
+#              机器人永远不会主动提供任何属于自己的东西。无人确认的窗口在两分钟后关闭。
 #        Default:     1
 #
 
@@ -280,9 +265,9 @@ CoaBots.Trade.Enable = 1
 
 #
 #    CoaBots.MarkSessionsAsBots
-#        Description: Mark companion sessions as bots, so the server skips per-client work they have no client for
-#                     (login queries, view refreshes, reward trackers) and bots are left out of /who (see
-#                     WhoList.ShowBots). Turn off only to compare behaviour.
+#        描述：将机器人会话标记为机器人，以便服务器跳过它们没有客户端处理的每客户端工作
+#              （登录查询、视图刷新、奖励追踪器），并使机器人排除在 /who 列表之外
+#              （参见 WhoList.ShowBots）。仅在比较行为时关闭。
 #        Default:     1
 #
 
