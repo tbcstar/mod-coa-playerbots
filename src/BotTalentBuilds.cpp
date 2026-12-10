@@ -20,6 +20,7 @@
 #include "Player.h"
 #include "SpellMgr.h"
 #include <algorithm>
+#include <boost/bind/placeholders.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <filesystem>
