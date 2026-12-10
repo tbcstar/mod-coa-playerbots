@@ -7,7 +7,7 @@
 # 允许机器人在队伍或团队中打开尸体并拾取物品和金钱。
 # 默认禁用，以便组队玩家可以自己拾取。单人机器人依然会拾取。
 # 不会改变需求/贪婪掷骰，也不会改变采集和钓鱼的拾取。
-CoaBots.Loot.AutoLootInGroup = 1
+CoaBots.Loot.AutoLootInGroup = 0
 
 #
 #    CoaBots.Enable
@@ -41,7 +41,7 @@ CoaBots.RandomSpawn.DefaultCount = 50
 # 安全上限：单次 '.botcmd spawnrandom <count>' 调用无论请求多少，一次创建的机器人
 # 都不会超过此数量。每个机器人都是现有 80 级测试角色的同步数据库克隆，
 # 因此极大的批量会导致明显的服务器卡顿（Tick hitch）-- 只有在无其他人的开发/测试服上才调高此项。
-CoaBots.RandomSpawn.MaxCount = 1000
+CoaBots.RandomSpawn.MaxCount = 200
 
 # 如果启用，每个新创建的机器人会立即登录（通过与 '.botcmd spawnbot' 相同的空套接字登录路径排队），
 # 而不是仅存在于数据库中，直到后续通过 guid 生成。
@@ -115,7 +115,7 @@ CoaBots.BGFill.Enable = 1
 
 # 每队补充到的机器人数量。0 = 使用战场自身的真实每队最大玩家数（真正满员的比赛）；
 # 降低此值可用于在较小人口下测试。
-CoaBots.BGFill.TargetPlayersPerTeam = 0
+CoaBots.BGFill.TargetPlayersPerTeam = 10
 
 # 当启用时，单人玩家通过地下城查找器排队时（非团队），会自动由机器人加入，
 # 以填补其自身角色选择未覆盖的坦克/治疗/3x伤害，因此 5 人本会立即就绪。
@@ -123,7 +123,7 @@ CoaBots.BGFill.TargetPlayersPerTeam = 0
 CoaBots.LfgFill.Enable = 1
 # 真实玩家排随机本时的补位（1 = 开，0 = 关）。开启后玩家排队等到下面 WaitMs 仍没有自然匹配，
 # 就用同阵营、等级合适的在线机器人补齐缺位；玩家不想被塞机器人时把它关掉即可。测试服建议 1，线上默认 0。
-CoaBots.LfgFill.PlayerQueue.Enable = 0
+CoaBots.LfgFill.PlayerQueue.Enable = 1
 # 玩家排队后的等待窗口（毫秒）：窗口内若有真实玩家一起匹配成功，补位自动取消。
 CoaBots.LfgFill.PlayerQueue.WaitMs = 15000
 
@@ -183,11 +183,11 @@ CoaBots.World.AreaRadius = 350
 
 # 将所有差事状态转换（选择 / 到达 / 完成 / 过期 / 恢复）记录到
 # module.coa-playerbots.world 日志类别。调整时很有用，数千机器人时很吵。
-CoaBots.World.VerboseLog = 1
+CoaBots.World.VerboseLog = 0
 
 # `.botcmd spawnleveled` 的等级分布：逗号分隔的 "low-high:weight" 括号。
-# 默认不生成 1-20 级常驻机器人（1 级机器人既不进副本也占在线名额）：68% 21-60，1% 61-79，1% 80。
-CoaBots.LeveledSpawn.Brackets = "21-60:68,61-79:1,80-80:1"
+# 默认不生成 1-20 级常驻机器人（1 级机器人既不进副本也占在线名额）：98% 21-60，1% 61-79，1% 80。
+CoaBots.LeveledSpawn.Brackets = "10-60:98,61-79:1,80-80:1"
 
 ###################################################################################################
 # 开放世界大脑 (src/world/WorldBrain.h)：未组队机器人的任务、旅行和活动选择。
@@ -660,16 +660,16 @@ World.Performance.InterleaveWorldObjects = 0
 World.Performance.FilterSpellCandidates = 0
 CoaBots.Perf.OutputDir = "bot-performance"
 
-CoaBots.Spells.OptimizeRankLookup = 0
-CoaBots.Spells.LazyCleanseScan = 0
-CoaBots.Spells.CacheLearnedRanks = 0
+CoaBots.Spells.OptimizeRankLookup = 1
+CoaBots.Spells.LazyCleanseScan = 1
+CoaBots.Spells.CacheLearnedRanks = 1
 
 # Warcraft Reborn realms only: cast the Reborn version of a spell (its id + 1100000) when the bot knows it, the stock one otherwise.
 # The Reborn versions are the ones a Reborn player casts (their costs, cast times, stance requirements and scripts are the realm's
 # own; several stock spells carry odd stance masks and cooldowns). Set to 0 to cast the stock spell whenever the bot knows both.
 CoaBots.Spells.PreferRebornTwins = 1
-CoaBots.Scheduling.Enable = 0
-CoaBots.Scheduling.Adaptive = 0
+CoaBots.Scheduling.Enable = 1
+CoaBots.Scheduling.Adaptive = 1
 CoaBots.Scheduling.IdleIntervalMs = 200
 CoaBots.Scheduling.SoloIntervalMs = 500
 CoaBots.Scheduling.FarIdleIntervalMs = 0
@@ -677,13 +677,13 @@ CoaBots.Scheduling.DamageWake = 1
 
 # Admission budgets for background work, in microseconds per world update.
 # Combat and avoidance are never deferred. A single operation may exceed its budget.
-CoaBots.Budgets.Enable = 0
+CoaBots.Budgets.Enable = 1
 CoaBots.Budgets.PlannerUs = 3000
 CoaBots.Budgets.ScanUs = 2000
 CoaBots.Budgets.NavigationUs = 4000
 
 
-CoaBots.Navigation.ReuseValidatedPath = 0
+CoaBots.Navigation.ReuseValidatedPath = 1
 
 ###################################################################################################
 # SCRIPTED DUNGEON RUNS (experimental)
