@@ -580,6 +580,9 @@ private:
     std::vector<WorldSession*> _pendingTeleportAck;
     std::vector<ObjectGuid> _pendingGroupLeaves;
     std::vector<ObjectGuid::LowType> _pendingAutoLoginQueue;
+    // Set by StartupAutoLogin when it seeded a fresh population; cleared once the spawn queues
+    // are empty so Update can then start draining _pendingAutoLoginQueue.
+    bool _autoLoginAfterRandomSpawn = false;
     uint32 _autoLoginThrottleMs = 0;
     uint32 _heartbeatTimer = 0;
     std::unordered_set<ObjectGuid> _autoDungeonLeaders;
@@ -609,6 +612,15 @@ public:
     // with. Also callable directly (e.g. from a GM command) to (re)populate the queue against an
     // already-running server without needing a restart.
     uint32 QueueAllBotsForAutoLogin(uint32 maxCountOverride = 0);
+
+    // StartupAutoLogin (WorldScript::OnStartup, gated behind CoaBots.AutoLoginOnStartup) is the
+    // single startup entry point for "bring the bot population up": when CoaBots.Enable is on and
+    // the coa_bot_accounts registry is empty it first seeds CoaBots.RandomSpawn.DefaultCount bots
+    // through SpawnRandomBots (unless CoaBots.RandomSpawn.OnStartup is off), then queues every
+    // registered bot character for gradual auto-login. The registry is the only source of truth,
+    // so player accounts can never be swept in. BotMgr::Update waits for the seeding queue to
+    // drain before it starts draining the login queue.
+    void StartupAutoLogin();
     bool AutoLootInGroup() const { return _autoLootInGroup; }
 };
 

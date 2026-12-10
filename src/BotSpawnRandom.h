@@ -102,6 +102,10 @@ void ApplyRebornBotSetup(Player* bot, uint8 level, uint32 forcedSpec = 0);
 // Safe to repeat: a bot made before this existed gets them once per login.
 uint32 LearnRebornExtraSpells(Player* bot);
 void SpawnCustomBots(uint32 count, uint8 level, uint8 forcedClassId = 0, uint32 forcedSpec = 0, std::string const& requestedArchetype = "", ChatHandler* handler = nullptr);
+
+// True while SpawnRandomBots or SpawnLeveledBots still have characters waiting in their gradual
+// creation queues. StartupAutoLogin uses it to wait for the seeding burst before logging bots in.
+bool HasPendingRandomSpawns();
 }
 
 #endif // COA_PLAYERBOTS_BOT_SPAWN_RANDOM_H

@@ -3570,6 +3570,43 @@ uint32 BotMgr::QueueAllBotsForAutoLogin(uint32 maxCountOverride)
     return queued;
 }
 
+void BotMgr::StartupAutoLogin()
+{
+    if (!sConfigMgr->GetOption<bool>("CoaBots.Enable", true))
+    {
+        LOG_INFO("module.coa-playerbots", "BotMgr: CoaBots.Enable is off -- startup auto-login skipped.");
+        return;
+    }
+
+    uint32 const registered = static_cast<uint32>(GetRegisteredBotAccountIds().size());
+    if (registered == 0)
+    {
+        // Empty population: seed the configured starter roster through the same gradual
+        // spawnrandom path a GM command uses. The seeding queue is drained by Update first;
+        // the login queue only starts once every seeded character exists (see Update).
+        if (!sConfigMgr->GetOption<bool>("CoaBots.RandomSpawn.OnStartup", true))
+        {
+            LOG_INFO("module.coa-playerbots", "BotMgr: coa_bot_accounts is empty and CoaBots.RandomSpawn.OnStartup is off -- no companions seeded.");
+            return;
+        }
+
+        uint32 const seedCount = sConfigMgr->GetOption<uint32>("CoaBots.RandomSpawn.DefaultCount", 200);
+        if (seedCount == 0)
+        {
+            LOG_INFO("module.coa-playerbots", "BotMgr: coa_bot_accounts is empty and CoaBots.RandomSpawn.DefaultCount is 0 -- no companions seeded.");
+            return;
+        }
+
+        LOG_INFO("module.coa-playerbots", "BotMgr: coa_bot_accounts is empty -- seeding {} companion account(s) via spawnrandom; they will queue for auto-login once created.", seedCount);
+        BotSpawn::SpawnRandomBots(seedCount, nullptr);
+        _autoLoginAfterRandomSpawn = true;
+        return;
+    }
+
+    LOG_INFO("module.coa-playerbots", "BotMgr: {} registered companion account(s) found -- queuing their characters for auto-login.", registered);
+    QueueAllBotsForAutoLogin();
+}
+
 // A player who opens a trade window with a bot gets a bot that takes part: it opens its side, offers nothing and
 // accepts once the player has accepted, so items and gold can be handed to a bot. What it receives goes into its
 // bags, and the gear-upgrade pass equips anything that is better than what it wears. A window nobody confirms is
@@ -3658,6 +3695,14 @@ void BotMgr::Update(uint32 diff)
         BotSpawn::ProcessPendingRandomBotSpawns(diff);
         BotSpawn::ProcessPendingLeveledBotSpawns(diff);
         BotZoneProgression::ProcessPendingRelocations(diff);
+
+        // StartupAutoLogin seeds a fresh population first; only queue logins once every
+        // seeded character exists, so the login queue never references half-created bots.
+        if (_autoLoginAfterRandomSpawn && !BotSpawn::HasPendingRandomSpawns())
+        {
+            _autoLoginAfterRandomSpawn = false;
+            QueueAllBotsForAutoLogin();
+        }
     }
     {
         CoaBotPerf::Scope scope(CoaBotPerf::Metric::ManagerWorld);

@@ -55,9 +55,18 @@ CoaBots.RandomSpawn.BatchIntervalMs = 500
 # 新账号始终在此前缀下全新创建。
 CoaBots.RandomSpawn.AccountPrefix = "CoaBotHost"
 
-# 如果启用，每次启动时所有已存在的机器人角色（任何匹配前缀的账号）都会登录。
-CoaBots.AutoLoginOnStartup = 0
+# 启动自动登录（唯一的启动入口）：
+#   1. 启用时，若 coa_bot_accounts 登记表为空，先按 CoaBots.RandomSpawn.DefaultCount 走
+#      spawnrandom 同一路径自动播种一批机器人账号（可用下面的 RandomSpawn.OnStartup 单独关闭）；
+#   2. 播种完成（或登记表本来就不为空）后，把所有已登记的机器人角色排队登录。
+# 玩家账号绝不会被纳入：登录名单只来自 coa_bot_accounts 登记表。
+# 设 0 可完全关闭整个启动流程（不播种、不登录）。
+CoaBots.AutoLoginOnStartup = 1
 CoaBots.AutoLogin.MaxCount = 800
+
+# 启动时是否允许「登记表为空自动播种」（仅在上面的 AutoLoginOnStartup = 1 时生效）。
+# 设 0 = 空库时只记录日志、不创建任何机器人。
+CoaBots.RandomSpawn.OnStartup = 1
 
 # 上述 CoaBots.AutoLoginOnStartup 渐进登录的批次大小/间隔。登录比创建角色轻量得多
 # （每个机器人仅需一次异步数据库查询），因此可以安全地比 RandomSpawn 更快 --
@@ -646,3 +655,19 @@ CoaBots.Navigation.ReuseValidatedPath = 0
 ###################################################################################################
 
 CoaBots.Dungeon.UseRoster = 0
+
+###################################################################################################
+# 调试 / 基准测试（可选，可留空）
+#
+#    CoaBots.Benchmark.Root           跑机器人基准/压测时的数据根目录；留空 = 用默认（服务器根目录）。
+#    CoaBots.Benchmark.Scenario       基准场景名；默认 distributed。
+#    CoaBots.Benchmark.SuspendOnLogin 1 = 基准机器人登录后暂停 AI，等待基准工具接管（不用于常规服）。
+#    CoaBots.Dialogue.DataDir         对话语料目录（可选）；留空 = 使用模块内建数据。
+#
+#    这些键只在对应功能被调用时读取；生产服保持默认即可，不会影响机器人人口。
+###################################################################################################
+
+CoaBots.Benchmark.Root = ""
+CoaBots.Benchmark.Scenario = "distributed"
+CoaBots.Benchmark.SuspendOnLogin = 0
+CoaBots.Dialogue.DataDir = ""

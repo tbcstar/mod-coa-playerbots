@@ -90,8 +90,11 @@ public:
         sBotDialogueMgr.Initialize(sConfigMgr->GetOption<std::string>("CoaBots.Dialogue.DataDir", ""));
         WorldEncounterDirector::LoadConfig();
 
+        // Single startup entry point (CoaBots.AutoLoginOnStartup): an empty registry is seeded
+        // first through the gradual spawnrandom queue, then every registered bot character is
+        // queued for auto-login. See BotMgr::StartupAutoLogin.
         if (sConfigMgr->GetOption<bool>("CoaBots.AutoLoginOnStartup", false))
-            sBotMgr->QueueAllBotsForAutoLogin();
+            sBotMgr->StartupAutoLogin();
     }
 };
 

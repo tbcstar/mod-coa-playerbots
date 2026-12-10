@@ -7,25 +7,28 @@ namespace
 {
     EncounterConfig _cfg;
 
+    // Both prefixes are accepted for compatibility with older packages: the legacy BotAI.* key wins,
+    // the CoaBots.* key is the fallback. The inner lookup is evaluated eagerly, so it must not log a
+    // missing-property warning when only the legacy key is configured (and vice versa).
     bool ReadBoolOption(char const* suffix, bool def)
     {
         std::string keyA = std::string("BotAI.DynamicEncounters.") + suffix;
         std::string keyB = std::string("CoaBots.DynamicEncounters.") + suffix;
-        return sConfigMgr->GetOption<bool>(keyA, sConfigMgr->GetOption<bool>(keyB, def));
+        return sConfigMgr->GetOption<bool>(keyA, sConfigMgr->GetOption<bool>(keyB, def, false), false);
     }
 
     uint32 ReadUIntOption(char const* suffix, uint32 def)
     {
         std::string keyA = std::string("BotAI.DynamicEncounters.") + suffix;
         std::string keyB = std::string("CoaBots.DynamicEncounters.") + suffix;
-        return sConfigMgr->GetOption<uint32>(keyA, sConfigMgr->GetOption<uint32>(keyB, def));
+        return sConfigMgr->GetOption<uint32>(keyA, sConfigMgr->GetOption<uint32>(keyB, def, false), false);
     }
 
     float ReadFloatOption(char const* suffix, float def)
     {
         std::string keyA = std::string("BotAI.DynamicEncounters.") + suffix;
         std::string keyB = std::string("CoaBots.DynamicEncounters.") + suffix;
-        return sConfigMgr->GetOption<float>(keyA, sConfigMgr->GetOption<float>(keyB, def));
+        return sConfigMgr->GetOption<float>(keyA, sConfigMgr->GetOption<float>(keyB, def, false), false);
     }
 }
 

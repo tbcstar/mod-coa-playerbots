@@ -1069,6 +1069,11 @@ uint32 FindOrCreateBotAccount(std::string const& prefix, uint32 charactersPerAcc
         }
         if (AccountMgr::GetCharactersCount(accountId) < charactersPerAccount)
         {
+            // Reusing an existing bot-hosting account: the username was built from the module's
+            // own prefix+digits convention, and this loop only ever looks at such names, so the
+            // account is module-created -- register it now so the spawn guards below accept it.
+            // (Accounts created in this run are registered at creation time above.)
+            BotMgr::RegisterBotAccount(accountId, "random-spawn-reuse");
             s_lastBotAccountIndex = n;
             return accountId;
         }
@@ -2394,6 +2399,11 @@ ObjectGuid::LowType SpawnClassBot(uint8 classId, uint8 race, uint8 level, ChatHa
         BotCreationPolicy::Source::TrainingArena);
     if (guid) sBotMgr->SpawnBot(guid, handler, [level](Player* bot) { ApplyFreshBotSetup(bot, level); });
     return guid;
+}
+
+bool HasPendingRandomSpawns()
+{
+    return g_pendingRandomBotCount > 0 || g_pendingLeveledBotCount > 0;
 }
 
 }
