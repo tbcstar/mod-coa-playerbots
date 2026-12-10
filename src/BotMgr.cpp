@@ -3517,7 +3517,7 @@ uint32 BotMgr::QueueAllBotsForAutoLogin(uint32 maxCountOverride)
 {
     uint32 maxBots = maxCountOverride > 0
         ? maxCountOverride
-        : sConfigMgr->GetOption<uint32>("CoaBots.AutoLogin.MaxCount", 800);
+        : sConfigMgr->GetOption<uint32>("CoaBots.AutoLogin.MaxCount", 50);
 
     std::vector<uint32> const accountIds = GetRegisteredBotAccountIds();
     if (accountIds.empty())
@@ -3590,7 +3590,7 @@ void BotMgr::StartupAutoLogin()
             return;
         }
 
-        uint32 const seedCount = sConfigMgr->GetOption<uint32>("CoaBots.RandomSpawn.DefaultCount", 200);
+        uint32 const seedCount = sConfigMgr->GetOption<uint32>("CoaBots.RandomSpawn.DefaultCount", 50);
         if (seedCount == 0)
         {
             LOG_INFO("module.coa-playerbots", "BotMgr: coa_bot_accounts is empty and CoaBots.RandomSpawn.DefaultCount is 0 -- no companions seeded.");
@@ -3736,7 +3736,24 @@ void BotMgr::Update(uint32 diff)
                 _pendingAutoLoginQueue.pop_back();
             }
             if (_pendingAutoLoginQueue.empty())
+            {
+                uint32 tanks = 0, healers = 0, dps = 0, other = 0;
+                for (Player* onlineBot : GetOnlineBots())
+                {
+                    if (!onlineBot)
+                        continue;
+                    switch (BotAI::GetRole(onlineBot->GetGUID()))
+                    {
+                        case BotRole::Tank:   ++tanks;   break;
+                        case BotRole::Healer: ++healers; break;
+                        case BotRole::Dps:    ++dps;     break;
+                        default:              ++other;   break;
+                    }
+                }
+                LOG_INFO("module.coa-playerbots", "BotMgr: online bot roles: {} total ({} tanks, {} healers, {} dps, {} other).",
+                         tanks + healers + dps + other, tanks, healers, dps, other);
                 LOG_INFO("module.coa-playerbots", "BotMgr: auto-login queue drained.");
+            }
         }
     }
 

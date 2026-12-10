@@ -1,4 +1,4 @@
-﻿/*
+/*
  * mod-coa-playerbots
  *
  * In-memory talent build storage and allocation for custom Ascension classes.
@@ -401,7 +401,25 @@ uint32 ChooseSpecForBot(Player* bot)
     float tankTargetPct = sConfigMgr->GetOption<float>("CoaBots.SpecBalance.TankTargetPct", 20.0f);
     float healerTargetPct = sConfigMgr->GetOption<float>("CoaBots.SpecBalance.HealerTargetPct", 20.0f);
 
-    if (total > 0 && float(tankCount) * 100.0f < tankTargetPct * float(total))
+    // Absolute role floors for a deployment of CoaBots.SpecBalance.MinTankCount + MinHealerCount
+    // bots: the first logins fill the guaranteed tank/healer slots before the percentage
+    // weighting starts handing out DPS. Checked before the percentages so a fresh 50-bot
+    // deployment always ends up with the floor.
+    uint32 minTanks = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinTankCount", 10);
+    uint32 minHealers = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinHealerCount", 10);
+
+    if (minTanks > 0 && tankCount < minTanks)
+        chosenSpec = BotAI::FindSpecForRole(classId, BotRole::Tank);
+
+    if (!chosenSpec && minHealers > 0 && healerCount < minHealers)
+        chosenSpec = BotAI::FindSpecForRole(classId, BotRole::Healer);
+
+    if (chosenSpec)
+        LOG_INFO("module.bot", "CoaBotSpec: role floor -> {} (tanks {}/{} healers {}/{}, online {})",
+                 chosenSpec == BotAI::FindSpecForRole(classId, BotRole::Tank) ? "Tank" : "Healer",
+                 tankCount, minTanks, healerCount, minHealers, total);
+
+    if (!chosenSpec && total > 0 && float(tankCount) * 100.0f < tankTargetPct * float(total))
         chosenSpec = BotAI::FindSpecForRole(classId, BotRole::Tank);
 
     if (!chosenSpec && total > 0 && float(healerCount) * 100.0f < healerTargetPct * float(total))

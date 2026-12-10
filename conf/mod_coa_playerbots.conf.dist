@@ -32,7 +32,11 @@ CoaBots.CustomRaces.Enable = 1
 
 
 # 当命令行未指定数量时，'.botcmd spawnrandom' 创建的机器人数量。
-CoaBots.RandomSpawn.DefaultCount = 10
+# 同时是「空登记表首次启动」的自动播种数量：与下面的 CoaBots.AutoLogin.MaxCount 一起
+# 决定常驻在线规模。默认 50 = 50 个机器人常驻（填随机本/战场的最小规模），
+# 若把 AutoLogin.MaxCount 调小，务必同步把本值调到不超过它（DefaultCount > MaxCount
+# 会在首次启动时突破上限，因为新建机器人默认「创建即登录」）。
+CoaBots.RandomSpawn.DefaultCount = 50
 
 # 安全上限：单次 '.botcmd spawnrandom <count>' 调用无论请求多少，一次创建的机器人
 # 都不会超过此数量。每个机器人都是现有 80 级测试角色的同步数据库克隆，
@@ -61,8 +65,12 @@ CoaBots.RandomSpawn.AccountPrefix = "CoaBotHost"
 #   2. 播种完成（或登记表本来就不为空）后，把所有已登记的机器人角色排队登录。
 # 玩家账号绝不会被纳入：登录名单只来自 coa_bot_accounts 登记表。
 # 设 0 可完全关闭整个启动流程（不播种、不登录）。
+# 常驻规模 = min(已登记角色数, MaxCount)；默认 50 个常驻（填随机本/战场），
+# 800 是作者给出的较大规模值，会在重启时排队登录全部登记角色（实测内核约 1GB/800 人）。
+# 关键约束：首次启动播种时新机器人「创建即登录」，不受本上限约束，因此
+# CoaBots.RandomSpawn.DefaultCount 必须 ≤ 本值，否则空库首次启动会超过 50。
 CoaBots.AutoLoginOnStartup = 1
-CoaBots.AutoLogin.MaxCount = 800
+CoaBots.AutoLogin.MaxCount = 50
 
 # 启动时是否允许「登记表为空自动播种」（仅在上面的 AutoLoginOnStartup = 1 时生效）。
 # 设 0 = 空库时只记录日志、不创建任何机器人。
@@ -111,6 +119,12 @@ CoaBots.TalentBuildsPath = ""
 # 如果地下城/团队副本队伍总是缺少坦克或治疗，请提高 TankTargetPct/HealerTargetPct。
 CoaBots.SpecBalance.TankTargetPct = 20
 CoaBots.SpecBalance.HealerTargetPct = 20
+
+# 坦/奶硬保底：机器人在登录时选专精（BotTalentBuilds），先把这些保底槽位填满，再按上面的
+# 百分比目标分配 DPS。50 人默认值 = 10 坦 / 10 奶 / 30 DPS，正好是 10 个 5 人队（1T1H3D），
+# 也是 10v10/15v15 战场之外仍有队伍可用的平衡点。调高会牺牲 DPS 数量，调低会先卡坦奶。
+CoaBots.SpecBalance.MinTankCount = 10
+CoaBots.SpecBalance.MinHealerCount = 10
 
 # 治疗目标的血量降到多低（百分比）时，治疗机器人会打破阵型/停止跟随来施放治疗，
 # 即使没有其他事情发生（没有活跃的队伍战斗）。低于此值，治疗总会发生；高于此值，
