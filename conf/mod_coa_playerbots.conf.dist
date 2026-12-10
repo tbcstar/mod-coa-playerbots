@@ -82,6 +82,28 @@ CoaBots.RandomSpawn.OnStartup = 1
 CoaBots.AutoLogin.BatchSize = 10
 CoaBots.AutoLogin.BatchIntervalMs = 500
 
+# 在线数自适应：低于目标自动补、高于目标自动下线，省资源又不抖动。默认关闭。
+# 这是「一个键改在线数」的入口：打开后 TargetOnline 就是目标；
+#   RandomSpawn.DefaultCount / AutoLogin.MaxCount 仍决定“登记表里有谁、最多能上几个”，
+#   Adaptive 负责“现在上多少”；RandomSpawn.OnStartup=1 只负责空库首次把登记表填到 DefaultCount。
+# 测试服建议打开；线上按需打开。
+CoaBots.Adaptive.Enable = 0
+# 目标在线机器人数量（真实玩家不计入、也不会被下线）。
+CoaBots.Adaptive.TargetOnline = 50
+# 低/高水位：online ≤ Low 才补、online > High 才下线，两者之间不动（迟滞防抖）。
+# 0 = 按 TargetOnline 的 80% / 120% 自动算。
+CoaBots.Adaptive.LowWatermark = 0
+CoaBots.Adaptive.HighWatermark = 0
+# 检查间隔（毫秒）。
+CoaBots.Adaptive.CheckIntervalMs = 60000
+# 每轮最多补上线 / 下线几个；补上线仍按 AutoLogin.BatchSize / BatchIntervalMs 节流。
+CoaBots.Adaptive.MaxLoginsPerCycle = 10
+CoaBots.Adaptive.MaxLogoutsPerCycle = 10
+# 动作后的冷却（毫秒，0 = 用 CheckIntervalMs），避免连续动作。
+CoaBots.Adaptive.CooldownMs = 0
+# 刚上线不足这么久（毫秒）的机器人不参与下线；0 = 不限制。
+CoaBots.Adaptive.LogoutMinOnlineMs = 120000
+
 # 类人的单人行为：机器人拥有持久的配置文件，并保持一个意图，而不是在每个空闲 tick 
 # 重试固定的任务/采集/钓鱼/打怪序列。值为毫秒。
 CoaBots.Profile.IntentMinMs = 900000
@@ -99,6 +121,11 @@ CoaBots.BGFill.TargetPlayersPerTeam = 0
 # 以填补其自身角色选择未覆盖的坦克/治疗/3x伤害，因此 5 人本会立即就绪。
 # 组队加入和团队本不在范围内 -- 见 BotLfgFill.cpp 的头注释。
 CoaBots.LfgFill.Enable = 1
+# 真实玩家排随机本时的补位（1 = 开，0 = 关）。开启后玩家排队等到下面 WaitMs 仍没有自然匹配，
+# 就用同阵营、等级合适的在线机器人补齐缺位；玩家不想被塞机器人时把它关掉即可。测试服建议 1，线上默认 0。
+CoaBots.LfgFill.PlayerQueue.Enable = 0
+# 玩家排队后的等待窗口（毫秒）：窗口内若有真实玩家一起匹配成功，补位自动取消。
+CoaBots.LfgFill.PlayerQueue.WaitMs = 15000
 
 # 当启用时，一个空闲的坦克角色机器人如果没有队伍，会偶尔通过真实的地下城查找器（LFGMgr）
 # 自动排队进入随机等级合适的地下城 -- CoaBots.LfgFill.Enable 的现有填充逻辑会自动补足

@@ -1,4 +1,4 @@
-#include "BotPerformance.h"
+﻿#include "BotPerformance.h"
 #include "BotScheduling.h"
 #include "BotWorkBudget.h"
 #include "training/TrainingArenaManager.h"
@@ -38,6 +38,7 @@
 #include "engine/GroupDirector.h"
 #include "Guild.h"
 #include "GuildMgr.h"
+#include "LFGMgr.h"
 #include "WorldSessionMgr.h"
 #include "GuildPackets.h"
 #include "GridNotifiers.h"
@@ -656,7 +657,7 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
     }
 
     // Real WorldSession, real Player, but a null socket instead of a real
-    // client connection — this is the core mechanism proven in pilot/. No
+    // client connection 鈥?this is the core mechanism proven in pilot/. No
     // bot-aware constructor flag: CoA's WorldSession constructor is used
     // exactly as-is (see mod-coa-playerbots' core-diff-analysis.md for why
     // playerbots-fork's own constructor adds one and why this project
@@ -701,6 +702,7 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
             if (Player* bot = botSession->GetPlayer())
             {
                 ClampBotLevel(bot);
+                _botOnlineSince[charLowGuid] = time(nullptr);
                 LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' ({}) logged in successfully.",
                     bot->GetName(), bot->GetGUID().ToString());
 
@@ -758,7 +760,7 @@ namespace
 void BotMgr::DoAcceptInvite(WorldSession* session)
 {
     // HandleGroupAcceptOpcode only does recvData.read_skip<uint32>() before the real logic
-    // (RemoveInvite, validation, Create-if-new, AddMember, BroadcastGroupUpdate) — calling it
+    // (RemoveInvite, validation, Create-if-new, AddMember, BroadcastGroupUpdate) 鈥?calling it
     // directly with a minimal padding packet reuses that real logic verbatim instead of
     // duplicating it by hand. Same trick pilot/ already used for login.
     WorldPacket fakePacket;
@@ -1135,7 +1137,7 @@ void BotMgr::AcceptInvite(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!bot->GetGroupInvite())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no pending group invite — invite it first from a real client.", bot->GetName());
+            handler->PSendSysMessage("BotMgr: bot '{}' has no pending group invite 鈥?invite it first from a real client.", bot->GetName());
         return;
     }
 
@@ -1174,7 +1176,7 @@ void BotMgr::AcceptGuildInvite(ObjectGuid::LowType charLowGuid, ChatHandler* han
     if (!bot->GetGuildIdInvited())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no pending guild invite — invite it first.", bot->GetName());
+            handler->PSendSysMessage("BotMgr: bot '{}' has no pending guild invite 鈥?invite it first.", bot->GetName());
         return;
     }
 
@@ -2329,6 +2331,7 @@ void BotMgr::DespawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     delete session;
     _botSessions.erase(itr);
     _botSessionByLowGuid.erase(charLowGuid);
+    _botOnlineSince.erase(charLowGuid);
     _aiWaitMs.erase(botGuid);
     CoaBotScheduling::Forget(botGuid);
     // Also drop it from the pending-teleport-ack queue if it's there -- otherwise
@@ -2356,6 +2359,7 @@ uint32 BotMgr::LogoutAllBots()
     }
     _aiWaitMs.clear();
     CoaBotScheduling::Clear();
+    _botOnlineSince.clear();
     LOG_INFO("module.coa-playerbots", "BotMgr: saved and logged out {} companion(s) for shutdown.", saved);
     return saved;
 }
@@ -3757,6 +3761,10 @@ void BotMgr::Update(uint32 diff)
         }
     }
 
+    // Population self-scaling runs whatever the current population is: a server with zero
+    // companions online still has to be able to bring the first ones up.
+    AdaptiveUpdate(diff);
+
     if (_botSessions.empty())
         return;
 
@@ -4035,6 +4043,140 @@ void BotMgr::Update(uint32 diff)
     }
 
     CheckAllBotsMaxLevel();
+}
+
+void BotMgr::AdaptiveUpdate(uint32 diff)
+{
+    if (!sConfigMgr->GetOption<bool>("CoaBots.Adaptive.Enable", false))
+        return;
+
+    if (_adaptiveCooldownMs > diff)
+    {
+        _adaptiveCooldownMs -= diff;
+        return;
+    }
+    _adaptiveCooldownMs = 0;
+
+    uint32 const checkIntervalMs = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.CheckIntervalMs", 60000);
+    uint32 cooldownMs = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.CooldownMs", 0);
+    if (!cooldownMs)
+        cooldownMs = checkIntervalMs;
+    _adaptiveCheckTimer += diff;
+    if (_adaptiveCheckTimer < checkIntervalMs)
+        return;
+    _adaptiveCheckTimer = 0;
+
+    // Population is still moving (a login queue, a login in flight, seeding): let it settle, so a
+    // startup burst cannot trigger a scale-down the moment the first companions arrive.
+    if (!_pendingAutoLoginQueue.empty() || !_pendingBotLogins.empty() || BotSpawn::HasPendingRandomSpawns())
+        return;
+
+    uint32 const target = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.TargetOnline", 50);
+    if (!target)
+        return;
+    uint32 lowWatermark = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.LowWatermark", 0);
+    uint32 highWatermark = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.HighWatermark", 0);
+    if (!lowWatermark)
+        lowWatermark = target * 8 / 10;
+    if (!highWatermark)
+        highWatermark = target * 12 / 10;
+    lowWatermark = std::min(lowWatermark, target);
+    highWatermark = std::max(highWatermark, target);
+
+    uint32 online = 0;
+    for (Player* bot : GetOnlineBots())
+    {
+        if (bot)
+            ++online;
+    }
+
+    if (online <= lowWatermark)
+    {
+        uint32 const want = std::min(sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.MaxLoginsPerCycle", 10), target - online);
+        if (!want)
+            return;
+        uint32 const queued = QueueAllBotsForAutoLogin(want);
+        if (!queued)
+        {
+            LOG_INFO("module.coa-playerbots",
+                "BotMgr.Adaptive: {} companion(s) online is under the low watermark ({}), but no offline registered companion is available to bring up (target {}).",
+                online, lowWatermark, target);
+            return;
+        }
+        _adaptiveCooldownMs = cooldownMs;
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr.Adaptive: {} companion(s) online is under the low watermark ({}); queued {} for auto-login (target {}).",
+            online, lowWatermark, queued, target);
+        return;
+    }
+
+    if (online <= highWatermark)
+        return; // inside the dead band -- the hysteresis that keeps a burst from flapping every cycle.
+
+    time_t const now = time(nullptr);
+    uint32 const minOnlineMs = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.LogoutMinOnlineMs", 120000);
+    struct Candidate
+    {
+        ObjectGuid::LowType guid;
+        uint8 roleRank; // 0 = droppable DPS, 1 = support, 2 = tank/healer (kept longest)
+        time_t since;
+        std::string name;
+    };
+    std::vector<Candidate> candidates;
+    for (WorldSession* session : _botSessions)
+    {
+        Player* bot = session->GetPlayer();
+        if (!bot || !bot->IsInWorld() || IsProtectedBot(bot))
+            continue;
+        if (bot->GetGroup() || bot->InBattleground() || bot->IsInCombat() || bot->IsBeingTeleported())
+            continue;
+        if (sLFGMgr->GetState(bot->GetGUID()) != lfg::LFG_STATE_NONE)
+            continue;
+        auto const sinceIt = _botOnlineSince.find(bot->GetGUID().GetCounter());
+        time_t const since = sinceIt == _botOnlineSince.end() ? now : sinceIt->second;
+        if (minOnlineMs && uint64(now - since) * 1000 < minOnlineMs)
+            continue;
+
+        uint8 roleRank = 0;
+        switch (BotAI::GetRole(bot->GetGUID()))
+        {
+            case BotRole::Tank:
+            case BotRole::Healer: roleRank = 2; break;
+            case BotRole::Support: roleRank = 1; break;
+            default: break;
+        }
+        candidates.push_back({bot->GetGUID().GetCounter(), roleRank, since, bot->GetName()});
+    }
+
+    if (candidates.empty())
+    {
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr.Adaptive: {} companion(s) online exceeds the high watermark ({}), but none is idle enough to scale down (target {}).",
+            online, highWatermark, target);
+        return;
+    }
+
+    // Coverage-preserving order: drop DPS before support before tank/healer, and the most recently
+    // logged-in first, so longer-lived companions (and their zone progress) survive.
+    std::sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+    {
+        if (a.roleRank != b.roleRank)
+            return a.roleRank < b.roleRank;
+        return a.since > b.since;
+    });
+
+    uint32 const room = online - target;
+    uint32 const toDrop = std::min({sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.MaxLogoutsPerCycle", 10), room, uint32(candidates.size())});
+    for (uint32 i = 0; i < toDrop; ++i)
+    {
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr.Adaptive: scaling down '{}' -- {} companion(s) online is above the high watermark ({}), target {}.",
+            candidates[i].name, online, highWatermark, target);
+        DespawnBot(candidates[i].guid, nullptr);
+    }
+    _adaptiveCooldownMs = cooldownMs;
+    LOG_INFO("module.coa-playerbots", "BotMgr.Adaptive: scaled down {} companion(s) to approach the target of {} (was {} online).",
+        toDrop, target, online);
 }
 
 void BotMgr::CheckAllBotsMaxLevel()

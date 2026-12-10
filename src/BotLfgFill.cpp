@@ -24,6 +24,7 @@
 #include "Group.h"
 #include "LFGMgr.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerScript.h"
 #include "ScriptMgr.h"
@@ -55,6 +56,18 @@ struct PendingLfgBotJoin
     uint64 opId = 0;
 };
 std::vector<PendingLfgBotJoin> pendingLogins;
+
+// A real player who queued for a dungeon, waiting out the grace window before companions top the
+// queue up. Waiting (instead of filling on the spot) keeps a normal match between real players
+// possible: anyone who forms a party with them inside the window wins, and the fill is dropped.
+struct PendingPlayerFill
+{
+    ObjectGuid player;
+    uint8 roles;
+    lfg::LfgDungeonSet dungeons;
+    uint32 ageMs = 0;
+};
+std::vector<PendingPlayerFill> pendingPlayerFills;
 
 // A bot that has joined the LFG queue -- watched every tick until it either enters
 // LFG_STATE_PROPOSAL (accepted immediately) or leaves LFG_STATE_NONE some other way (dropped).
@@ -277,6 +290,94 @@ void ProcessPendingLogins(uint32 diff)
     }
 }
 
+// Tops a real player's dungeon-finder group up with companions once the grace window has passed
+// without a natural match. Only existing bots of the player's own team may join; no real player's
+// character is ever queued, controlled or modified here, and nothing is created on this path (PB-001).
+void ProcessPlayerFills(uint32 diff)
+{
+    uint32 const waitMs = sConfigMgr->GetOption<uint32>("CoaBots.LfgFill.PlayerQueue.WaitMs", 15000);
+
+    for (auto it = pendingPlayerFills.begin(); it != pendingPlayerFills.end();)
+    {
+        it->ageMs += diff;
+
+        Player* player = ObjectAccessor::FindConnectedPlayer(it->player);
+        if (!player || sLFGMgr->GetState(it->player) != lfg::LFG_STATE_QUEUED)
+        {
+            // Left the queue, got a natural party, logged out or went offline -- nothing to fill.
+            LOG_INFO("module.coa-playerbots.lfgfill",
+                "BotLfgFill: companion top-up for '{}' cancelled (player gone or no longer queued).",
+                player ? player->GetName() : std::to_string(it->player.GetCounter()));
+            it = pendingPlayerFills.erase(it);
+            continue;
+        }
+
+        if (it->ageMs < waitMs)
+        {
+            ++it;
+            continue;
+        }
+
+        std::vector<BotLfgFill::RealMemberRole> memberRoles;
+        if (Group* grp = player->GetGroup())
+        {
+            if (grp->GetMembersCount() >= 5)
+            {
+                it = pendingPlayerFills.erase(it);
+                continue;
+            }
+            for (GroupReference* memberItr = grp->GetFirstMember(); memberItr != nullptr; memberItr = memberItr->next())
+            {
+                if (Player* member = memberItr->GetSource())
+                {
+                    uint8 r = sLFGMgr->GetRoles(member->GetGUID());
+                    memberRoles.push_back({ r ? r : static_cast<uint8>(lfg::PLAYER_ROLE_DAMAGE) });
+                }
+            }
+        }
+        else
+        {
+            memberRoles.push_back({ it->roles ? it->roles : static_cast<uint8>(lfg::PLAYER_ROLE_DAMAGE) });
+        }
+
+        BotLfgFill::RoleAssignmentResult const plan = BotLfgFill::SolvePartyRoles(memberRoles);
+        uint32 const totalBotsNeeded = plan.tankBotsNeeded + plan.healerBotsNeeded + plan.dpsBotsNeeded;
+        if (totalBotsNeeded == 0)
+        {
+            it = pendingPlayerFills.erase(it);
+            continue;
+        }
+
+        LOG_INFO("module.coa-playerbots.lfgfill",
+            "BotLfgFill: player '{}' waited {}ms in the dungeon finder; topping up with {} companion(s) "
+            "({} tank, {} healer, {} damage).",
+            player->GetName(), it->ageMs, totalBotsNeeded, plan.tankBotsNeeded, plan.healerBotsNeeded, plan.dpsBotsNeeded);
+
+        uint64 const opId = s_nextOpId++;
+        LfgFillOperation op;
+        op.id = opId;
+        op.initiator = it->player;
+        if (Group* grp = player->GetGroup())
+            op.groupGuid = grp->GetGUID();
+        activeOperations[opId] = op;
+        initiatorToOpId[it->player] = opId;
+
+        lfg::LfgDungeonSet const dungeonsCopy = it->dungeons;
+        TeamId const team = player->GetTeamId();
+        ObjectGuid const initiator = it->player;
+        std::vector<ObjectGuid> attemptedThisPass;
+
+        if (plan.tankBotsNeeded > 0)
+            FillRole(lfg::PLAYER_ROLE_TANK, team, dungeonsCopy, initiator, attemptedThisPass, opId);
+        if (plan.healerBotsNeeded > 0)
+            FillRole(lfg::PLAYER_ROLE_HEALER, team, dungeonsCopy, initiator, attemptedThisPass, opId);
+        for (uint32 i = 0; i < plan.dpsBotsNeeded; ++i)
+            FillRole(lfg::PLAYER_ROLE_DAMAGE, team, dungeonsCopy, initiator, attemptedThisPass, opId);
+
+        it = pendingPlayerFills.erase(it);
+    }
+}
+
 void ProcessQueuedBots()
 {
     for (auto it = queuedBots.begin(); it != queuedBots.end();)
@@ -492,6 +593,8 @@ public:
         {
             CleanupOperation(it->second);
         }
+        pendingPlayerFills.erase(std::remove_if(pendingPlayerFills.begin(), pendingPlayerFills.end(),
+            [player](PendingPlayerFill const& p) { return p.player == player->GetGUID(); }), pendingPlayerFills.end());
     }
 
     bool OnPlayerCanJoinLfg(Player* player, uint8 roles, std::set<uint32>& dungeons, std::string const& /*comment*/) override
@@ -503,85 +606,25 @@ public:
         if (!firstDungeon || firstDungeon->TypeID == lfg::LFG_TYPE_RAID)
             return true; // Raids out of scope
 
-        lfg::LfgQueuePolicy policy;
-        sScriptMgr->OnResolveLfgQueuePolicy(player->GetGUID(), policy);
-
-        // Strict intent gating: only BOT_FILL triggers bot spawning!
-        if (policy.compositionMode != lfg::LfgCompositionMode::BOT_FILL)
+        // Companion joins never schedule a top-up for themselves. The policy gate below is only ever
+        // satisfied for a companion's own fill, so a real player skips it entirely: the module's
+        // queue policy stays MATCHMAKING, and the player is topped up by ProcessPlayerFills instead.
+        if (player->GetSession() && player->GetSession()->IsBot())
             return true;
 
-        LOG_INFO("module.coa-playerbots.lfgfill", "BotLfgFill: '{}' queues (roles {}, {} dungeon(s), group {}), filling with bots.",
-            player->GetName(), uint32(roles), dungeons.size(), player->GetGroup() ? player->GetGroup()->GetMembersCount() : 1u);
-
-        lfg::LfgDungeonSet dungeonsCopy(dungeons.begin(), dungeons.end());
-        TeamId team = player->GetTeamId();
-        ObjectGuid initiator = player->GetGUID();
-        std::vector<ObjectGuid> attemptedThisPass;
-
-        if (Group* grp = player->GetGroup())
+        if (sConfigMgr->GetOption<bool>("CoaBots.LfgFill.PlayerQueue.Enable", false))
         {
-            if (grp->GetMembersCount() >= 5)
-                return true;
-
-            std::vector<BotLfgFill::RealMemberRole> memberRoles;
-            for (GroupReference* itr = grp->GetFirstMember(); itr != nullptr; itr = itr->next())
-            {
-                if (Player* member = itr->GetSource())
-                {
-                    uint8 r = sLFGMgr->GetRoles(member->GetGUID());
-                    if (r == 0)
-                        r = lfg::PLAYER_ROLE_DAMAGE;
-                    memberRoles.push_back({ r });
-                }
-            }
-
-            BotLfgFill::RoleAssignmentResult const plan = BotLfgFill::SolvePartyRoles(memberRoles);
-            uint32 const totalBotsNeeded = plan.tankBotsNeeded + plan.healerBotsNeeded + plan.dpsBotsNeeded;
-            if (totalBotsNeeded == 0)
-                return true;
-
-            uint64 const opId = s_nextOpId++;
-            LfgFillOperation op;
-            op.id = opId;
-            op.initiator = initiator;
-            op.groupGuid = grp->GetGUID();
-            activeOperations[opId] = op;
-            initiatorToOpId[op.initiator] = opId;
-
-            if (plan.tankBotsNeeded > 0)
-                FillRole(lfg::PLAYER_ROLE_TANK, team, dungeonsCopy, initiator, attemptedThisPass, opId);
-            if (plan.healerBotsNeeded > 0)
-                FillRole(lfg::PLAYER_ROLE_HEALER, team, dungeonsCopy, initiator, attemptedThisPass, opId);
-
-            for (uint32 i = 0; i < plan.dpsBotsNeeded; ++i)
-                FillRole(lfg::PLAYER_ROLE_DAMAGE, team, dungeonsCopy, initiator, attemptedThisPass, opId);
-
-            return true;
+            pendingPlayerFills.erase(std::remove_if(pendingPlayerFills.begin(), pendingPlayerFills.end(),
+                [player](PendingPlayerFill const& p) { return p.player == player->GetGUID(); }), pendingPlayerFills.end());
+            pendingPlayerFills.push_back({ player->GetGUID(), roles,
+                lfg::LfgDungeonSet(dungeons.begin(), dungeons.end()), 0 });
+            LOG_INFO("module.coa-playerbots.lfgfill",
+                "BotLfgFill: player '{}' queued (role {}, {} dungeon(s)); companion top-up scheduled after {}ms "
+                "if no natural match forms.", player->GetName(), uint32(roles), dungeons.size(),
+                sConfigMgr->GetOption<uint32>("CoaBots.LfgFill.PlayerQueue.WaitMs", 15000));
         }
-
-        // Solo player bot fill
-        std::vector<BotLfgFill::RealMemberRole> soloMember = { { roles ? roles : static_cast<uint8>(lfg::PLAYER_ROLE_DAMAGE) } };
-        BotLfgFill::RoleAssignmentResult const soloPlan = BotLfgFill::SolvePartyRoles(soloMember);
-        uint32 const totalSoloBots = soloPlan.tankBotsNeeded + soloPlan.healerBotsNeeded + soloPlan.dpsBotsNeeded;
-        if (totalSoloBots == 0)
-            return true;
-
-        uint64 const opId = s_nextOpId++;
-        LfgFillOperation op;
-        op.id = opId;
-        op.initiator = initiator;
-        activeOperations[opId] = op;
-        initiatorToOpId[op.initiator] = opId;
-
-        if (soloPlan.tankBotsNeeded > 0)
-            FillRole(lfg::PLAYER_ROLE_TANK, team, dungeonsCopy, initiator, attemptedThisPass, opId);
-        if (soloPlan.healerBotsNeeded > 0)
-            FillRole(lfg::PLAYER_ROLE_HEALER, team, dungeonsCopy, initiator, attemptedThisPass, opId);
-
-        for (uint32 i = 0; i < soloPlan.dpsBotsNeeded; ++i)
-            FillRole(lfg::PLAYER_ROLE_DAMAGE, team, dungeonsCopy, initiator, attemptedThisPass, opId);
-
         return true;
+
     }
 };
 
@@ -594,20 +637,60 @@ public:
     {
         if (!sBotMgr->BotsEnabled() || !sConfigMgr->GetOption<bool>("CoaBots.LfgFill.Enable", true))
         {
-            if (!pendingLogins.empty() || !queuedBots.empty() || !activeOperations.empty())
+            if (!pendingLogins.empty() || !queuedBots.empty() || !activeOperations.empty() || !pendingPlayerFills.empty())
             {
                 pendingLogins.clear();
                 queuedBots.clear();
                 activeOperations.clear();
                 initiatorToOpId.clear();
+                pendingPlayerFills.clear();
             }
             return;
         }
 
         ProcessPendingLogins(diff);
+        ProcessPlayerFills(diff);
         ProcessQueuedBots();
         ProcessGroupRoleChecks();
         ProcessOperationsTimeout(diff);
+    }
+};
+
+class coa_lfg_fill_playerbot_script : public PlayerbotScript
+{
+public:
+    coa_lfg_fill_playerbot_script() : PlayerbotScript("coa_lfg_fill_playerbot_script") { }
+
+    // A proposal made up only of companions would send bots into a dungeon on their own and waste the
+    // slots a real player is waiting for. LFGQueue asks this hook before adding the proposal, and a
+    // false answer rejects it (ScriptMgr inverts the script's own bool).
+    bool OnPlayerbotCheckLFGQueue(lfg::Lfg5Guids const& guidsList) override
+    {
+        if (!sBotMgr->BotsEnabled() || !sConfigMgr->GetOption<bool>("CoaBots.LfgFill.Enable", true))
+            return true;
+
+        uint32 companions = 0;
+        uint32 players = 0;
+        for (ObjectGuid const& guid : guidsList.guids)
+        {
+            if (!guid)
+                continue;
+
+            Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+            if (player && player->GetSession() && player->GetSession()->IsBot())
+                ++companions;
+            else
+                ++players;
+        }
+
+        if (companions && !players)
+        {
+            LOG_INFO("module.coa-playerbots.lfgfill",
+                "BotLfgFill: rejecting an all-companion dungeon-finder proposal ({} companions, no real player).",
+                companions);
+            return false;
+        }
+        return true;
     }
 };
 
@@ -641,6 +724,7 @@ void AddSC_coa_bot_lfg_fill_script()
 {
     new coa_lfg_fill_playerscript();
     new coa_lfg_fill_worldscript();
+    new coa_lfg_fill_playerbot_script();
     new coa_lfg_fill_globalscript();
 }
 

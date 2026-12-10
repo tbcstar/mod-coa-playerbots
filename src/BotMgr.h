@@ -584,6 +584,12 @@ private:
     // are empty so Update can then start draining _pendingAutoLoginQueue.
     bool _autoLoginAfterRandomSpawn = false;
     uint32 _autoLoginThrottleMs = 0;
+    // Adaptive population: when each companion last came online (for the minimum-online-time rule
+    // before it may be scaled down) and the pacing state of the self-scaling check.
+    std::unordered_map<ObjectGuid::LowType, time_t> _botOnlineSince;
+    uint32 _adaptiveCheckTimer = 0;
+    uint32 _adaptiveCooldownMs = 0;
+    void AdaptiveUpdate(uint32 diff);
     uint32 _heartbeatTimer = 0;
     std::unordered_set<ObjectGuid> _autoDungeonLeaders;
     std::unordered_map<ObjectGuid, std::unordered_set<uint32>> _clearedBosses;
