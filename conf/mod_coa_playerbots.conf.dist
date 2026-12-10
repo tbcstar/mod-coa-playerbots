@@ -82,12 +82,12 @@ CoaBots.RandomSpawn.OnStartup = 1
 CoaBots.AutoLogin.BatchSize = 10
 CoaBots.AutoLogin.BatchIntervalMs = 500
 
-# 在线数自适应：低于目标自动补、高于目标自动下线，省资源又不抖动。默认关闭。
-# 这是「一个键改在线数」的入口：打开后 TargetOnline 就是目标；
+# 在线数自适应：低于目标自动补、高于目标自动下线，省资源又不抖动。默认开启。
+# 这是「一个键改在线数」的入口：TargetOnline 就是目标；
 #   RandomSpawn.DefaultCount / AutoLogin.MaxCount 仍决定“登记表里有谁、最多能上几个”，
 #   Adaptive 负责“现在上多少”；RandomSpawn.OnStartup=1 只负责空库首次把登记表填到 DefaultCount。
-# 测试服建议打开；线上按需打开。
-CoaBots.Adaptive.Enable = 0
+# 不想自动调节时把它设为 0。
+CoaBots.Adaptive.Enable = 1
 # 目标在线机器人数量（真实玩家不计入、也不会被下线）。
 CoaBots.Adaptive.TargetOnline = 50
 # 低/高水位：online ≤ Low 才补、online > High 才下线，两者之间不动（迟滞防抖）。
@@ -186,8 +186,8 @@ CoaBots.World.AreaRadius = 350
 CoaBots.World.VerboseLog = 1
 
 # `.botcmd spawnleveled` 的等级分布：逗号分隔的 "low-high:weight" 括号。
-# 默认提供许多升级中的机器人和极少数满级机器人：30% 1-20，68% 21-60，1% 61-79，1% 80。
-CoaBots.LeveledSpawn.Brackets = "1-20:30,21-60:68,61-79:1,80-80:1"
+# 默认不生成 1-20 级常驻机器人（1 级机器人既不进副本也占在线名额）：68% 21-60，1% 61-79，1% 80。
+CoaBots.LeveledSpawn.Brackets = "21-60:68,61-79:1,80-80:1"
 
 ###################################################################################################
 # 开放世界大脑 (src/world/WorldBrain.h)：未组队机器人的任务、旅行和活动选择。

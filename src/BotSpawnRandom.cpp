@@ -2105,7 +2105,7 @@ struct LevelBracket
 // relative weights. Malformed entries are skipped; an unusable setting falls back to the default.
 std::vector<LevelBracket> LevelBrackets()
 {
-    static std::string const defaultSpec = "1-20:40,21-60:33,61-79:20,80-80:7";
+    static std::string const defaultSpec = "21-60:68,61-79:1,80-80:1";
     auto parse = [](std::string const& spec)
     {
         std::vector<LevelBracket> brackets;

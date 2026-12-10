@@ -589,6 +589,8 @@ private:
     std::unordered_map<ObjectGuid::LowType, time_t> _botOnlineSince;
     uint32 _adaptiveCheckTimer = 0;
     uint32 _adaptiveCooldownMs = 0;
+    uint32 _adaptiveLoggedLow = 0;
+    uint32 _adaptiveLoggedHigh = 0;
     void AdaptiveUpdate(uint32 diff);
     uint32 _heartbeatTimer = 0;
     std::unordered_set<ObjectGuid> _autoDungeonLeaders;

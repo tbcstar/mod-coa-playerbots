@@ -1,4 +1,4 @@
-﻿#include "BotPerformance.h"
+#include "BotPerformance.h"
 #include "BotScheduling.h"
 #include "BotWorkBudget.h"
 #include "training/TrainingArenaManager.h"
@@ -4047,7 +4047,7 @@ void BotMgr::Update(uint32 diff)
 
 void BotMgr::AdaptiveUpdate(uint32 diff)
 {
-    if (!sConfigMgr->GetOption<bool>("CoaBots.Adaptive.Enable", false))
+    if (!sConfigMgr->GetOption<bool>("CoaBots.Adaptive.Enable", true))
         return;
 
     if (_adaptiveCooldownMs > diff)
@@ -4088,6 +4088,17 @@ void BotMgr::AdaptiveUpdate(uint32 diff)
     {
         if (bot)
             ++online;
+    }
+
+    // Surface the effective window (auto-computed from TargetOnline when a watermark is 0) once,
+    // so the numbers in the action lines below can be cross-checked against the config.
+    if (_adaptiveLoggedLow != lowWatermark || _adaptiveLoggedHigh != highWatermark)
+    {
+        _adaptiveLoggedLow = lowWatermark;
+        _adaptiveLoggedHigh = highWatermark;
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr.Adaptive: population window target {} (low {}, high {}); {} companion(s) online now.",
+            target, lowWatermark, highWatermark, online);
     }
 
     if (online <= lowWatermark)
