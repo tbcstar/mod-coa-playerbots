@@ -98,6 +98,7 @@
 #include "BotBattlegroundAI.h"
 #include "BotDungeonEncounters.h"
 #include "BotFlee.h"
+#include "BotFollowGuards.h"
 #include "BotFormations.h"
 #include "BotMovement.h"
 #include "BotProgression.h"
@@ -2254,16 +2255,17 @@ bool RunToTankIfTargeted(Player* bot)
     if (BotAI::GetRole(bot->GetGUID()) == BotRole::Tank)
         return false;
 
-    Player* tank = nullptr;
+    ObjectGuid tankGuid;
     for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
         if (member && member != bot && member->IsAlive() && member->GetMap() == map && BotAI::GetRole(member->GetGUID()) == BotRole::Tank)
         {
-            tank = member;
+            tankGuid = member->GetGUID();
             break;
         }
     }
+    Player* tank = BotFollowGuards::ResolveLiveGroupMember(bot, tankGuid);
     if (!tank)
         return false;
 
@@ -3605,23 +3607,25 @@ void ResumeFollowingLeader(Player* bot, BotAIState& state)
         // In auto-dungeon mode, followers follow the Tank (the point runner) rather than the player leader,
         // or if this bot IS the tank, it navigates toward the current boss/trash rather than following anyone.
         // Toggling auto-dungeon off cleanly restores standard following.
-        Player* tank = nullptr;
+        ObjectGuid tankGuid;
         for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
             if (Player* m = itr->GetSource())
             {
                 if (BotAI::GetRole(m->GetGUID()) == BotRole::Tank)
                 {
-                    tank = m;
+                    tankGuid = m->GetGUID();
                     break;
                 }
             }
         }
 
-        if (bot == tank)
+        if (bot->GetGUID() == tankGuid)
             return; // Tank runs point in TryAutoPullInInstance
 
-        Player* targetToFollow = tank ? tank : leader;
+        Player* targetToFollow = BotFollowGuards::ResolveLiveGroupMember(bot, tankGuid);
+        if (!targetToFollow)
+            targetToFollow = leader;
         if (targetToFollow && targetToFollow != bot)
         {
             BotMovement::Follow(bot, MoveOwner::Travel, targetToFollow, BotAI::ComputeFollowDistance(bot), BotAI::ComputeFollowAngle(bot));

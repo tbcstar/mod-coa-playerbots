@@ -2553,6 +2553,24 @@ static void TestFollowTargetEligibility()
     CHECK(!IsFollowableTarget(true, false, 571, 571));
     CHECK(!IsFollowableTarget(true, true, 1, 0));
     CHECK(!IsFollowableTarget(false, false, 1, 0));
+
+    using BotFollowGuards::IsFollowableGroupMember;
+
+    CHECK(IsFollowableGroupMember(true, true, true, false, 571, 571));
+    CHECK(!IsFollowableGroupMember(true, false, true, false, 571, 571));
+    CHECK(!IsFollowableGroupMember(false, true, true, false, 571, 571));
+    CHECK(!IsFollowableGroupMember(true, true, false, false, 571, 571));
+    CHECK(!IsFollowableGroupMember(true, true, true, true, 571, 571));
+    CHECK(!IsFollowableGroupMember(true, true, true, false, 0, 571));
+}
+
+static void TestVanishedFollowTargetIsNotIssued()
+{
+    using BotFollowGuards::IsFollowableGroupMember;
+
+    CHECK(!IsFollowableGroupMember(true, false, true, false, 571, 571));
+    CHECK(!IsFollowableGroupMember(true, true, false, false, 571, 571));
+    CHECK(IsFollowableGroupMember(true, true, true, false, 571, 571));
 }
 
 int main()
@@ -2597,6 +2615,7 @@ int main()
     TestCancelledMountGenerationCannotResurrect();
     TestAutonomousNavigateMountsThroughPolicy();
     TestFollowTargetEligibility();
+    TestVanishedFollowTargetIsNotIssued();
 
     // Pre-live hardening tests (Tests 31-42)
     TestOldMoveToPlanCannotOverwriteNewerHoldSameOwner();

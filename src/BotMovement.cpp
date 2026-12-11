@@ -35,6 +35,25 @@
 
 using namespace CoaDungeon;  // the scripted dungeon code, kept apart from mod-dungeon-clear
 
+namespace BotFollowGuards
+{
+    Player* ResolveLiveGroupMember(Player* bot, ObjectGuid const& guid)
+    {
+        if (!bot || guid.IsEmpty())
+            return nullptr;
+
+        Group* group = bot->GetGroup();
+        if (!group)
+            return nullptr;
+
+        bool const isMember = group->IsMember(guid);
+        Player* member = isMember ? ObjectAccessor::FindConnectedPlayer(guid) : nullptr;
+        bool const followable = IsFollowableGroupMember(isMember, member != nullptr, member != nullptr && member->IsAlive(),
+                                                       member == bot, member ? member->GetMapId() : 0u, bot->GetMapId());
+        return followable ? member : nullptr;
+    }
+}
+
 namespace
 {
     // =========================================================================
