@@ -10,6 +10,7 @@
 #include "AscensionClassServiceBridge.h"
 #include "AscensionCoATalentData.h"
 #include "BotAI.h"
+#include "composition/RoleComposition.h"
 #include "BotMgr.h"
 #include "AscensionFreepick.h"
 #include "BotRebornSpecChoice.h"
@@ -579,23 +580,40 @@ uint32 ChooseSpecForBot(Player* bot)
     float tankTargetPct = sConfigMgr->GetOption<float>("CoaBots.SpecBalance.TankTargetPct", 20.0f);
     float healerTargetPct = sConfigMgr->GetOption<float>("CoaBots.SpecBalance.HealerTargetPct", 20.0f);
 
-    // Absolute role floors for a deployment of CoaBots.SpecBalance.MinTankCount + MinHealerCount
-    // bots: the first logins fill the guaranteed tank/healer slots before the percentage
-    // weighting starts handing out DPS. Checked before the percentages so a fresh 50-bot
-    // deployment always ends up with the floor.
-    uint32 minTanks = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinTankCount", 10);
-    uint32 minHealers = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinHealerCount", 10);
+    // The role floors are derived from the same population target the Adaptive loop maintains,
+    // so a 400-bot deployment decomposes into min(tankFloor) tanks + min(healerFloor) healers
+    // and the rest DPS; a floor larger than the target is clamped instead of overshooting it.
+    // The total never shrinks: when the bot's class cannot fill a planned floor slot, the slot
+    // rolls to the next role (Tank -> Healer -> DPS) and is logged, rather than leaving a
+    // population gap.
+    uint32 const plannedTotal = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.TargetOnline", 50);
+    uint32 const minTanks = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinTankCount", 10);
+    uint32 const minHealers = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinHealerCount", 10);
+    BotComposition::Plan const rolePlan = BotComposition::Decompose(plannedTotal, minTanks, minHealers);
 
-    if (minTanks > 0 && tankCount < minTanks)
+    if (rolePlan.tanks > 0 && tankCount < rolePlan.tanks)
+    {
         chosenSpec = BotAI::FindSpecForRole(classId, BotRole::Tank);
+        if (chosenSpec)
+            LOG_INFO("module.bot", "CoaBotSpec: role floor -> Tank (tanks {}/{} healers {}/{}, planned {} = {}/{}/{}, online {})",
+                     tankCount, rolePlan.tanks, healerCount, rolePlan.healers, plannedTotal,
+                     rolePlan.tanks, rolePlan.healers, rolePlan.dps, total);
+        else
+            LOG_INFO("module.bot", "CoaBotSpec: class {} cannot fill a Tank floor slot (tanks {}/{}); rolling the slot to Healer so the population does not shrink.",
+                     uint32(classId), tankCount, rolePlan.tanks);
+    }
 
-    if (!chosenSpec && minHealers > 0 && healerCount < minHealers)
+    if (!chosenSpec && rolePlan.healers > 0 && healerCount < rolePlan.healers)
+    {
         chosenSpec = BotAI::FindSpecForRole(classId, BotRole::Healer);
-
-    if (chosenSpec)
-        LOG_INFO("module.bot", "CoaBotSpec: role floor -> {} (tanks {}/{} healers {}/{}, online {})",
-                 chosenSpec == BotAI::FindSpecForRole(classId, BotRole::Tank) ? "Tank" : "Healer",
-                 tankCount, minTanks, healerCount, minHealers, total);
+        if (chosenSpec)
+            LOG_INFO("module.bot", "CoaBotSpec: role floor -> Healer (tanks {}/{} healers {}/{}, planned {} = {}/{}/{}, online {})",
+                     tankCount, rolePlan.tanks, healerCount, rolePlan.healers, plannedTotal,
+                     rolePlan.tanks, rolePlan.healers, rolePlan.dps, total);
+        else
+            LOG_INFO("module.bot", "CoaBotSpec: class {} cannot fill a Healer floor slot (healers {}/{}); rolling the slot to DPS so the population does not shrink.",
+                     uint32(classId), healerCount, rolePlan.healers);
+    }
 
     if (!chosenSpec && total > 0 && float(tankCount) * 100.0f < tankTargetPct * float(total))
         chosenSpec = BotAI::FindSpecForRole(classId, BotRole::Tank);
