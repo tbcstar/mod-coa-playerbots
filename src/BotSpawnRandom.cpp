@@ -769,11 +769,32 @@ std::string GenerateLoreName(uint8 race, uint8 gender)
     return name;
 }
 
+// Companion characters are Chinese-named, per the server owner's rule that every bot carries the
+// family name "时光" (Shiguang) and an ordinary two-character given name. The given-name matrix is
+// 15 x 15 = 225 combinations, enough for the largest AutoLogin target; names are 4 characters
+// (12 UTF-8 bytes) so they stay well inside the client's 48-byte name buffer and the server's
+// MAX_PLAYER_NAME. CheckPlayerName accepts them because strict names are off on this realm
+// (StrictPlayerNames = 0 -> East Asian strings are allowed, MinPlayerName = 2).
+std::string GenerateChineseBotName()
+{
+    static constexpr std::array<char const*, 15> FIRST = {
+        "子", "一", "亦", "以", "雨", "云", "书", "文", "晨", "清", "宁", "安", "知", "若", "思"
+    };
+    static constexpr std::array<char const*, 15> SECOND = {
+        "安", "宁", "川", "泽", "舟", "辰", "远", "澈", "岚", "霜", "野", "歌", "澜", "霁", "望"
+    };
+    uint32 const index = RandomInt(0, uint32(FIRST.size() * SECOND.size()) - 1);
+    return std::string("时光") + FIRST[index / SECOND.size()] + SECOND[index % SECOND.size()];
+}
+
+// Bots use GenerateChineseBotName; the lore-name pools stay only as a fallback for a realm whose
+// strict-name config rejects East Asian characters, so a misconfigured server still gets bots and
+// the "no valid unused name" error path is not hit.
 std::string GenerateUniqueName(uint8 race, uint8 gender)
 {
     for (uint32 attempt = 0; attempt < 100; ++attempt)
     {
-        std::string candidate = attempt < 50 ? GenerateLoreName(race, gender) : GenerateRandomName();
+        std::string candidate = attempt < 80 ? GenerateChineseBotName() : GenerateLoreName(race, gender);
         if (ObjectMgr::CheckPlayerName(candidate) == CHAR_NAME_SUCCESS &&
             !sCharacterCache->GetCharacterGuidByName(candidate))
             return candidate;
