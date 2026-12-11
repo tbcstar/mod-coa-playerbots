@@ -21,6 +21,11 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "BotTalentBuilds.h"
+#include "BotRoleRoster.h"
+#include "BotRoleSwitch.h"
+#include "ClassSpecRoles.h"
+#include "DatabaseEnv.h"
+#include <map>
 #include "Chat.h"
 #include "CellImpl.h"
 #include "GridNotifiers.h"
@@ -93,6 +98,9 @@ public:
             { "encounter",    HandleBotEncounterCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "dialogue",     HandleBotDialogueCommand,     rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "learnspec",    HandleBotLearnSpecCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+    { "roles",         HandleBotRolesCommand,         rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+    { "rolesrebalance", HandleBotRolesRebalanceCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+    { "roleswitch",    HandleBotRolesSwitchCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "itemfit",      HandleBotItemFitCommand,      rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "follow",       HandleBotFollowCommand,       rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "stay",         HandleBotStayCommand,         rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
@@ -934,6 +942,161 @@ public:
     {
         sBotMgr->LearnSpecialization(charLowGuid, specId, handler);
         return true;
+    }
+
+    // Declared (coa_bot_role) vs live role report. The rebalance command writes the declared rows;
+    // this command proves they apply at login and that no companion drifted.
+    static bool HandleBotRolesCommand(ChatHandler* handler)
+    {
+        auto rows = BotRoleRoster::LoadAll();
+        std::map<std::string, uint32> declared;
+        std::map<uint32, std::string> declaredByGuid;
+        for (auto const& [guid, assigned] : rows)
+        {
+            declared[BotRoleRoster::RoleName(assigned.role)]++;
+            declaredByGuid[guid] = BotRoleRoster::RoleName(assigned.role);
+        }
+
+        std::map<std::string, uint32> live;
+        uint32 online = 0;
+        uint32 mismatches = 0;
+        for (Player* bot : sBotMgr->GetOnlineBots())
+        {
+            if (!bot)
+                continue;
+            ++online;
+            BotRole role = BotAI::GetRole(bot->GetGUID());
+            char const* name = role == BotRole::Tank ? "tank" : role == BotRole::Healer ? "healer" : "dps";
+            live[name]++;
+            auto it = declaredByGuid.find(bot->GetGUID().GetCounter());
+            if (it != declaredByGuid.end() && it->second != name)
+                ++mismatches;
+        }
+
+        handler->PSendSysMessage("BotRoleRoster: declared rows={} tank={} healer={} dps={}", rows.size(),
+            declared["tank"], declared["healer"], declared["dps"]);
+        handler->PSendSysMessage("BotRoleRoster: live online={} tank={} healer={} dps={} declared/live mismatches={}",
+            online, live["tank"], live["healer"], live["dps"], mismatches);
+        if (rows.empty())
+            handler->SendSysMessage("BotRoleRoster: no rows yet -- login falls back to the SpecBalance heuristics; run .botcmd rolesrebalance to declare the roster.");
+        return true;
+    }
+
+    // Writes the whole companion roster in deterministic batches: tanks and healers are placed
+    // before the DPS fill so scarce roles are never spent on DPS slots, each batch backs up the
+    // rows it is about to overwrite, and a dry run prints the plan without writing anything.
+    static bool HandleBotRolesRebalanceCommand(ChatHandler* handler, uint32 wantTanks, uint32 wantHealers,
+        uint32 wantDps, Optional<uint8> batchSizeOpt, Optional<uint8> dryOpt)
+    {
+        uint32 const batchSize = std::max<uint32>(1, std::min<uint32>(batchSizeOpt.value_or(30), 30));
+        bool const dryRun = dryOpt.value_or(0) != 0;
+
+        QueryResult result = CharacterDatabase.Query(
+            "SELECT c.guid, c.class FROM characters c WHERE c.account IN (SELECT account_id FROM coa_bot_accounts) ORDER BY c.guid");
+        if (!result)
+        {
+            handler->SendSysMessage("BotRoleRoster: no companion characters found under coa_bot_accounts.");
+            return false;
+        }
+
+        std::vector<BotRoleRoster::Candidate> candidates;
+        do
+        {
+            Field* fields = result->Fetch();
+            candidates.push_back(BotRoleRoster::Candidate{fields[0].Get<uint32>(), fields[1].Get<uint8>()});
+        } while (result->NextRow());
+
+        auto capable = [](uint8 classId, BotRoleRoster::Role role)
+        {
+            BotRole mapped = role == BotRoleRoster::Role::Tank ? BotRole::Tank
+                : role == BotRoleRoster::Role::Healer ? BotRole::Healer
+                : BotRole::Dps;
+            return BotAI::FindSpecForRole(classId, mapped) != 0;
+        };
+
+        BotRoleRoster::Plan const plan = BotRoleRoster::PlanAssignments(candidates, wantTanks, wantHealers, wantDps, capable);
+        handler->PSendSysMessage("BotRoleRoster: plan candidates={} rows={} tank={} healer={} dps={} skipped={} batch={}",
+            candidates.size(), plan.rows.size(), plan.tanks, plan.healers, plan.dps, plan.skipped, batchSize);
+        for (std::string const& note : plan.notes)
+            handler->SendSysMessage("BotRoleRoster: " + note);
+        if (dryRun)
+        {
+            handler->SendSysMessage("BotRoleRoster: dry run -- nothing written.");
+            return true;
+        }
+
+        CharacterDatabase.Execute(
+            "CREATE TABLE IF NOT EXISTS coa_bot_role_backup (guid INT UNSIGNED NOT NULL, role VARCHAR(8) NOT NULL, "
+            "spec INT UNSIGNED NOT NULL DEFAULT 0, backed_up_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (guid))");
+
+        uint32 written = 0;
+        for (size_t start = 0; start < plan.rows.size(); start += batchSize)
+        {
+            size_t const end = std::min(start + size_t(batchSize), plan.rows.size());
+            std::string guids;
+            for (size_t i = start; i < end; ++i)
+            {
+                if (!guids.empty())
+                    guids += ",";
+                guids += std::to_string(plan.rows[i].guid);
+            }
+            CharacterDatabase.Execute(
+                "INSERT IGNORE INTO coa_bot_role_backup (guid, role, spec) SELECT guid, role, spec FROM coa_bot_role WHERE guid IN ({})",
+                guids);
+            for (size_t i = start; i < end; ++i)
+            {
+                BotRoleRoster::Assign(plan.rows[i].guid, plan.rows[i].role, plan.rows[i].spec);
+                ++written;
+            }
+            LOG_INFO("module.coa-playerbots", "BotRoleRoster: rebalanced batch [{}-{}], total written {}.",
+                start + 1, end, written);
+        }
+
+        QueryResult stats = CharacterDatabase.Query("SELECT role, COUNT(*) FROM coa_bot_role GROUP BY role");
+        uint32 dbTanks = 0, dbHealers = 0, dbDps = 0;
+        if (stats)
+        {
+            do
+            {
+                Field* fields = stats->Fetch();
+                std::string const role = fields[0].Get<std::string>();
+                uint32 const count = fields[1].Get<uint32>();
+                if (role == "tank") dbTanks = count;
+                else if (role == "healer") dbHealers = count;
+                else if (role == "dps") dbDps = count;
+            } while (stats->NextRow());
+        }
+        handler->PSendSysMessage("BotRoleRoster: written {} rows -- coa_bot_role now tank={} healer={} dps={} (apply on next login/rebalance).",
+            written, dbTanks, dbHealers, dbDps);
+        return true;
+    }
+
+    static bool HandleBotRolesSwitchCommand(ChatHandler* handler, ObjectGuid::LowType charLowGuid, std::string roleName,
+        Optional<uint8> forceOpt)
+    {
+        BotRoleRoster::Role role;
+        if (!BotRoleRoster::ParseRole(roleName, role))
+        {
+            handler->PSendSysMessage("roleswitch: unknown role '{}' (tank|healer|dps).", roleName);
+            return false;
+        }
+
+        Player* bot = nullptr;
+        for (Player* candidate : sBotMgr->GetOnlineBots())
+        {
+            if (candidate && candidate->GetGUID().GetCounter() == charLowGuid)
+            {
+                bot = candidate;
+                break;
+            }
+        }
+        if (!bot)
+        {
+            handler->PSendSysMessage("roleswitch: guid {} is not an online companion.", charLowGuid);
+            return false;
+        }
+
+        return BotRoleSwitch::TrySwitch(bot, role, "manual .botcmd roleswitch", handler, forceOpt.value_or(0) != 0);
     }
 
     // Debug/testing entry points for the manual movement commands the bot-control addon

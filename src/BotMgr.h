@@ -31,6 +31,8 @@ class ChatHandler;
 class Guild;
 class Player;
 class Roll;
+class Group;
+class Player;
 class WorldSession;
 
 class BotMgr
@@ -604,6 +606,11 @@ private:
 public:
     static bool LazyOnDemandMode();
     void LazyUpdate(uint32 diff);
+
+    // True only for a companion: a player in the bot session list or a session the core marked
+    // as a bot. Player characters must never be treated as companions.
+    bool IsBotPlayer(Player* player) const;
+    bool HasRealPlayerMember(Group* group) const;
     void RecordLazyBattlegroundJoin(Player* player, uint32 bgQueueTypeId, uint32 bgTypeId, uint32 bracketId);
     void NotifyLazyWait(Player* player, char const* reason);
 

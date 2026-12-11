@@ -15,6 +15,7 @@
 #include "AscensionFreepick.h"
 #include "BotRebornSpecChoice.h"
 #include "ClassSpecRoles.h"
+#include "BotRoleRoster.h"
 #include "engine/BotRuleset.h"
 #include "Config.h"
 #include "Log.h"
@@ -556,6 +557,33 @@ uint32 ChooseSpecForBot(Player* bot)
     uint32 existingSpec = bot->GetPlayerSetting("core.ascension_active_spec", 0).value;
     if (existingSpec)
         return existingSpec;
+
+    // A coa_bot_role row is the persistent answer owned by the rebalance/switch paths. Honouring
+    // it first makes a rebalance survive restarts and keeps the live role equal to the declared
+    // role; without a row the population heuristics below apply unchanged.
+    BotRoleRoster::Assigned assigned;
+    if (sConfigMgr->GetOption<bool>("CoaBots.RoleRoster.Enable", true) &&
+        BotRoleRoster::Find(bot->GetGUID().GetCounter(), assigned))
+    {
+        BotRole targetRole = assigned.role == BotRoleRoster::Role::Tank ? BotRole::Tank
+            : assigned.role == BotRoleRoster::Role::Healer ? BotRole::Healer
+            : BotRole::Dps;
+        uint32 rosterSpec = assigned.spec;
+        if (!rosterSpec || BotAI::GetRoleForClassSpec(bot->getClass(), rosterSpec) != targetRole)
+            rosterSpec = BotAI::FindSpecForRole(bot->getClass(), targetRole);
+        if (rosterSpec && AscensionClassServiceBridge::SwitchSpecialization(bot, rosterSpec))
+        {
+            BotAI::SetRole(bot->GetGUID(), BotAI::GetRoleForClassSpec(bot->getClass(), rosterSpec));
+            LOG_INFO("module.bot", "CoaBotSpec: roster -> {} spec {} for '{}' (class {}).",
+                std::string(assigned.role == BotRoleRoster::Role::Tank ? "tank"
+                    : assigned.role == BotRoleRoster::Role::Healer ? "healer" : "dps"),
+                rosterSpec, bot->GetName(), uint32(bot->getClass()));
+            return rosterSpec;
+        }
+        LOG_ERROR(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+            "BotTalentBuilds: roster row for '{}' unusable (role {}, spec {}); falling back to population balance.",
+            bot->GetName(), std::string(BotRoleRoster::RoleName(assigned.role)), assigned.spec);
+    }
 
     uint8 classId = bot->getClass();
 

@@ -26,6 +26,7 @@
 #include "BattlegroundMgr.h"
 #include "LFGMgr.h"
 #include "BotTalentBuilds.h"
+#include "BotRoleSwitch.h"
 #include "engine/BotRuleset.h"
 #include "engine/SpellResolver.h"
 #include "BotZoneProgression.h"
@@ -3948,6 +3949,28 @@ void BotMgr::UpdateCompanionResurrects(uint32 diff)
     }
 }
 
+bool BotMgr::IsBotPlayer(Player* player) const
+{
+    if (!player)
+        return false;
+    WorldSession* session = player->GetSession();
+    if (!session)
+        return false;
+    return session->IsBot() ||
+        std::find(_botSessions.begin(), _botSessions.end(), session) != _botSessions.end();
+}
+
+bool BotMgr::HasRealPlayerMember(Group* group) const
+{
+    if (!group)
+        return false;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->GetSource())
+            if (!IsBotPlayer(member))
+                return true;
+    return false;
+}
+
 void BotMgr::Update(uint32 diff)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::Manager);
@@ -3976,6 +3999,7 @@ void BotMgr::Update(uint32 diff)
     }
     UpdateCompanionResurrects(diff);
     LazyUpdate(diff);
+    BotRoleSwitch::Update(diff);
     ProcessKillEvents();
     {
         CoaBotPerf::Scope scope(CoaBotPerf::Metric::ManagerGear);
