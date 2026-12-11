@@ -57,8 +57,9 @@ CoaBots.RandomSpawn.BatchIntervalMs = 500
 # 建号与首次登录（含新手配装写入）的并发度。默认 1 = 严格串行：上一个角色的建号、
 # 登录、配装写库全部落盘后才开始下一个。并发建号/登录会在 character_inventory 的
 # (guid, bag, slot) 与 characters 的行锁上互相死锁（MySQL 默认 REPEATABLE-READ），
-# 表现为日志里的 [1213] Deadlock found 且该条写丢失。除非把 characters 库改成
-# READ-COMMITTED，否则不要调大。
+# 表现为日志里的 [1213] Deadlock found 且该条写丢失（机器人少了装备，玩家看到裸体 bot）。
+# 调大等于放弃串行化，会重新引入死锁与这种静默丢写；除非把 characters 库改成
+# READ-COMMITTED，否则保持 1。
 CoaBots.Spawn.CreateLoginConcurrency = 1
 
 

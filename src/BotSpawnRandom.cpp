@@ -42,6 +42,7 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "ClassSpecRoles.h"
+#include "BotCreateLoginGate.h"
 #include "BotZoneProgression.h"
 #include "Config.h"
 #include "DatabaseEnv.h"
@@ -1235,15 +1236,10 @@ bool CanStartCreateLogin()
         g_createLoginsInFlight = 0;
     }
 
-    if (g_createLoginsInFlight >= CreateLoginConcurrency())
-        return false;
-
     // Strict serialisation: the previous character's creation, first login and starter-gear writes
-    // must have been applied before the next one starts.
-    if (CreateLoginConcurrency() == 1 && CharacterDatabase.QueueSize() != 0)
-        return false;
-
-    return true;
+    // must have been applied before the next one starts (see BotCreateLoginGate.h).
+    return BotCreateLoginGate::ShouldStart(
+        g_createLoginsInFlight, CreateLoginConcurrency(), CharacterDatabase.QueueSize());
 }
 
 void BeginCreateLogin()
