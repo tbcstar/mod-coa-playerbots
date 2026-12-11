@@ -1,4 +1,4 @@
-#include "BotPerformance.h"
+﻿#include "BotPerformance.h"
 #include "BotScheduling.h"
 #include "BotWorkBudget.h"
 #include "training/TrainingArenaManager.h"
@@ -563,6 +563,121 @@ bool ClampBotLevel(Player* bot)
 }
 }
 
+namespace
+{
+    bool s_ownLevelTableReady = false;
+
+    // The companion population runs without player settings on most servers
+    // (EnablePlayerSettings = 0), so the "level before the player group" anchor lives in this
+    // module's own characters table instead of PlayerSettingsStore.
+    void EnsureOwnLevelTable()
+    {
+        if (s_ownLevelTableReady)
+            return;
+        CharacterDatabase.DirectExecute(
+            "CREATE TABLE IF NOT EXISTS coa_bot_own_levels ("
+            "  guid INT UNSIGNED NOT NULL PRIMARY KEY,"
+            "  level TINYINT UNSIGNED NOT NULL"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        s_ownLevelTableReady = true;
+    }
+}
+
+void BotMgr::SyncCompanionGroupLevel(Player* bot)
+{
+    if (!bot || !bot->IsInWorld())
+        return;
+    if (!bot->GetSession() || !IsBotAccountId(bot->GetSession()->GetAccountId()))
+        return;
+
+    // Own levels are persisted in this module's own characters table, so a restart while a
+    // companion is synced to a group does not silently keep the borrowed level. Player
+    // settings are unavailable on servers that leave EnablePlayerSettings = 0.
+    EnsureOwnLevelTable();
+    uint32 const botGuid = bot->GetGUID().GetCounter();
+
+    if (!_persistedOwnLevelLoaded.count(botGuid))
+    {
+        if (QueryResult result = CharacterDatabase.Query(Acore::StringFormat(
+                "SELECT level FROM coa_bot_own_levels WHERE guid = {}", botGuid)))
+            _persistedOwnLevel[botGuid] = (*result)[0].Get<uint8>();
+        _persistedOwnLevelLoaded.insert(botGuid);
+    }
+    Group* group = bot->GetGroup();
+    auto persistedIt = _persistedOwnLevel.find(botGuid);
+    uint8 const persistedOwnLevel = persistedIt != _persistedOwnLevel.end() ? persistedIt->second : 0;
+
+    Player* anchor = nullptr;
+    if (group)
+    {
+        Player* candidate = ObjectAccessor::FindConnectedPlayer(group->GetLeaderGUID());
+        if (!candidate || !candidate->GetSession() || candidate->GetSession()->IsBot())
+        {
+            candidate = nullptr;
+            for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            {
+                if (slot.guid == bot->GetGUID())
+                    continue;
+                Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+                if (member && member->GetSession() && !member->GetSession()->IsBot())
+                {
+                    candidate = member;
+                    break;
+                }
+            }
+        }
+        anchor = candidate;
+    }
+
+    if (anchor == bot)
+        anchor = nullptr;
+
+    auto stored = _companionLevelBeforeGroup.find(botGuid);
+    if (!anchor)
+    {
+        if (stored == _companionLevelBeforeGroup.end() && persistedOwnLevel == 0)
+            return;
+        uint8 const restore = stored != _companionLevelBeforeGroup.end()
+            ? stored->second
+            : persistedOwnLevel;
+        _companionLevelBeforeGroup.erase(botGuid);
+        _persistedOwnLevel.erase(botGuid);
+        CharacterDatabase.Execute(Acore::StringFormat(
+            "DELETE FROM coa_bot_own_levels WHERE guid = {}", botGuid));
+        if (bot->GetLevel() == restore)
+            return;
+        bot->SetLevel(restore);
+        bot->InitStatsForLevel();
+        BotTalentBuilds::ApplyBuildForLevel(bot, restore);
+        BotGear::Queue(bot);
+        LOG_INFO("module.coa-playerbots", "BotMgr: restored '{}' to its own level {} after leaving the player group.",
+                 bot->GetName(), uint32(restore));
+        return;
+    }
+
+    if (bot->GetMap() && bot->GetMap()->IsBattlegroundOrArena())
+        return; // brackets already decide the fight; don't re-level mid-match
+
+    uint8 const target = anchor->GetLevel();
+    if (bot->GetLevel() == target)
+        return;
+    if (stored == _companionLevelBeforeGroup.end())
+    {
+        _companionLevelBeforeGroup.emplace(botGuid, bot->GetLevel());
+        _persistedOwnLevel[botGuid] = bot->GetLevel();
+        _persistedOwnLevelLoaded.insert(botGuid);
+        CharacterDatabase.Execute(Acore::StringFormat(
+            "INSERT INTO coa_bot_own_levels (guid, level) VALUES ({}, {}) ON DUPLICATE KEY UPDATE level = VALUES(level)",
+            botGuid, uint32(bot->GetLevel())));
+    }
+    bot->SetLevel(target);
+    bot->InitStatsForLevel();
+    BotTalentBuilds::ApplyBuildForLevel(bot, target);
+    BotGear::Queue(bot);
+    LOG_INFO("module.coa-playerbots", "BotMgr: synced companion '{}' to group level {} (leader '{}').",
+             bot->GetName(), uint32(target), anchor->GetName());
+}
+
 bool BotMgr::BotsEnabled()
 {
     static bool enabled = true;
@@ -657,7 +772,7 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
     }
 
     // Real WorldSession, real Player, but a null socket instead of a real
-    // client connection 鈥?this is the core mechanism proven in pilot/. No
+    // client connection 閳?this is the core mechanism proven in pilot/. No
     // bot-aware constructor flag: CoA's WorldSession constructor is used
     // exactly as-is (see mod-coa-playerbots' core-diff-analysis.md for why
     // playerbots-fork's own constructor adds one and why this project
@@ -760,7 +875,7 @@ namespace
 void BotMgr::DoAcceptInvite(WorldSession* session)
 {
     // HandleGroupAcceptOpcode only does recvData.read_skip<uint32>() before the real logic
-    // (RemoveInvite, validation, Create-if-new, AddMember, BroadcastGroupUpdate) 鈥?calling it
+    // (RemoveInvite, validation, Create-if-new, AddMember, BroadcastGroupUpdate) 閳?calling it
     // directly with a minimal padding packet reuses that real logic verbatim instead of
     // duplicating it by hand. Same trick pilot/ already used for login.
     WorldPacket fakePacket;
@@ -1146,7 +1261,7 @@ void BotMgr::AcceptInvite(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!bot->GetGroupInvite())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no pending group invite 鈥?invite it first from a real client.", bot->GetName());
+            handler->PSendSysMessage("BotMgr: bot '{}' has no pending group invite 閳?invite it first from a real client.", bot->GetName());
         return;
     }
 
@@ -1185,7 +1300,7 @@ void BotMgr::AcceptGuildInvite(ObjectGuid::LowType charLowGuid, ChatHandler* han
     if (!bot->GetGuildIdInvited())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no pending guild invite 鈥?invite it first.", bot->GetName());
+            handler->PSendSysMessage("BotMgr: bot '{}' has no pending guild invite 閳?invite it first.", bot->GetName());
         return;
     }
 
@@ -2260,8 +2375,9 @@ void BotMgr::ProcessCraftOrders()
     }
 }
 
-void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetName, ChatHandler* handler)
+void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetNameIn, ChatHandler* handler)
 {
+    std::string targetName = targetNameIn;
     WorldSession* session = FindBotSession(charLowGuid);
     if (!session)
     {
@@ -2278,12 +2394,25 @@ void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetNa
         return;
     }
 
+    // Debug/testing convenience: a purely numeric target is a character guid, resolved to the
+    // bot's own name here so console input never has to carry a non-ASCII name.
+    if (!targetName.empty() && targetName.size() <= 12 && std::all_of(targetName.begin(), targetName.end(), [](char c) { return c >= '0' && c <= '9'; }))
+    {
+        if (Player* target = FindBotPlayer(uint32(std::stoul(targetName))))
+            targetName = target->GetName();
+    }
+
     // CMSG_GROUP_INVITE's real body: a null-terminated target name, then a padding uint32
     // (unused by the handler) -- see WorldSession::HandleGroupInviteOpcode.
     WorldPacket packet;
     packet << targetName;
     packet << uint32(0);
     session->HandleGroupInviteOpcode(packet);
+
+    {
+        Player* invited = ObjectAccessor::FindPlayerByName(targetName, false);
+        LOG_INFO("module.coa-playerbots", "BotMgr: invite diag inviter='{}' lvl={} target='{}' found={} lvl={} targetGroupInvite={} twoSide={} partyReq={}", bot->GetName(), uint32(bot->GetLevel()), targetName, invited ? 1 : 0, invited ? uint32(invited->GetLevel()) : 0, (invited && invited->GetGroupInvite()) ? 1 : 0, sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GROUP) ? 1 : 0, sWorld->getIntConfig(CONFIG_PARTY_LEVEL_REQ));
+    }
 
     if (handler)
         handler->PSendSysMessage("BotMgr: '{}' invited '{}' -- check .botcmd acceptinvite on the target if it's another bot.", bot->GetName(), targetName);
@@ -3693,6 +3822,8 @@ void BotMgr::Update(uint32 diff)
         for (WorldSession* session : _botSessions)
             if (ClampBotLevel(session->GetPlayer()))
                 break;
+        for (WorldSession* session : _botSessions)
+            SyncCompanionGroupLevel(session->GetPlayer());
     }
     ProcessKillEvents();
     {

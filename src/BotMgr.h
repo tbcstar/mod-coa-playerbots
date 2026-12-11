@@ -592,6 +592,14 @@ private:
     uint32 _adaptiveLoggedLow = 0;
     uint32 _adaptiveLoggedHigh = 0;
     void AdaptiveUpdate(uint32 diff);
+
+    // Q1 (#1): a companion invited into a real player's group fights at that player's level,
+    // not at its own. Synced on the 2 s maintenance sweep and restored once the group has no
+    // real player left. Only module-registered bot accounts are ever touched.
+    std::unordered_map<ObjectGuid::LowType, uint8> _companionLevelBeforeGroup;
+    std::unordered_map<ObjectGuid::LowType, uint8> _persistedOwnLevel;
+    std::unordered_set<ObjectGuid::LowType> _persistedOwnLevelLoaded;
+    void SyncCompanionGroupLevel(Player* bot);
     uint32 _heartbeatTimer = 0;
     std::unordered_set<ObjectGuid> _autoDungeonLeaders;
     std::unordered_map<ObjectGuid, std::unordered_set<uint32>> _clearedBosses;
