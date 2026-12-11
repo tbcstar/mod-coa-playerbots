@@ -565,21 +565,47 @@ bool ClampBotLevel(Player* bot)
 
 namespace
 {
-    bool s_ownLevelTableReady = false;
-
     // The companion population runs without player settings on most servers
     // (EnablePlayerSettings = 0), so the "level before the player group" anchor lives in this
     // module's own characters table instead of PlayerSettingsStore.
+    //
+    // The table is an optimisation, not a requirement: a read-only account database (or a
+    // foreign object under the same name) only disables level persistence for the session and
+    // is reported once, instead of taking the module down.
+    bool s_ownLevelTableReady = false;
+    bool s_ownLevelTableChecked = false;
+    bool s_ownLevelPersistence = false;
+
     void EnsureOwnLevelTable()
     {
-        if (s_ownLevelTableReady)
+        if (s_ownLevelTableChecked)
             return;
-        CharacterDatabase.DirectExecute(
-            "CREATE TABLE IF NOT EXISTS coa_bot_own_levels ("
-            "  guid INT UNSIGNED NOT NULL PRIMARY KEY,"
-            "  level TINYINT UNSIGNED NOT NULL"
-            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        s_ownLevelTableChecked = true;
+        try
+        {
+            CharacterDatabase.DirectExecute(
+                "CREATE TABLE IF NOT EXISTS coa_bot_own_levels ("
+                "  guid INT UNSIGNED NOT NULL PRIMARY KEY,"
+                "  level TINYINT UNSIGNED NOT NULL"
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+            s_ownLevelPersistence = true;
+            LOG_INFO("module.coa-playerbots",
+                     "BotMgr: companion own-level table coa_bot_own_levels is ready (created if missing).");
+        }
+        catch (std::exception const& error)
+        {
+            s_ownLevelPersistence = false;
+            LOG_WARN("module.coa-playerbots",
+                     "BotMgr: coa_bot_own_levels unavailable ({}); companion level persistence is off for this session.",
+                     error.what());
+        }
         s_ownLevelTableReady = true;
+    }
+
+    bool OwnLevelPersistenceEnabled()
+    {
+        EnsureOwnLevelTable();
+        return s_ownLevelPersistence;
     }
 }
 
@@ -593,14 +619,24 @@ void BotMgr::SyncCompanionGroupLevel(Player* bot)
     // Own levels are persisted in this module's own characters table, so a restart while a
     // companion is synced to a group does not silently keep the borrowed level. Player
     // settings are unavailable on servers that leave EnablePlayerSettings = 0.
-    EnsureOwnLevelTable();
     uint32 const botGuid = bot->GetGUID().GetCounter();
 
     if (!_persistedOwnLevelLoaded.count(botGuid))
     {
-        if (QueryResult result = CharacterDatabase.Query(Acore::StringFormat(
-                "SELECT level FROM coa_bot_own_levels WHERE guid = {}", botGuid)))
-            _persistedOwnLevel[botGuid] = (*result)[0].Get<uint8>();
+        if (OwnLevelPersistenceEnabled())
+        {
+            try
+            {
+                if (QueryResult result = CharacterDatabase.Query(Acore::StringFormat(
+                        "SELECT level FROM coa_bot_own_levels WHERE guid = {}", botGuid)))
+                    _persistedOwnLevel[botGuid] = (*result)[0].Get<uint8>();
+            }
+            catch (std::exception const& error)
+            {
+                LOG_WARN("module.coa-playerbots", "BotMgr: could not read coa_bot_own_levels for {}: {}",
+                         botGuid, error.what());
+            }
+        }
         _persistedOwnLevelLoaded.insert(botGuid);
     }
     Group* group = bot->GetGroup();
@@ -642,8 +678,19 @@ void BotMgr::SyncCompanionGroupLevel(Player* bot)
             : persistedOwnLevel;
         _companionLevelBeforeGroup.erase(botGuid);
         _persistedOwnLevel.erase(botGuid);
-        CharacterDatabase.Execute(Acore::StringFormat(
-            "DELETE FROM coa_bot_own_levels WHERE guid = {}", botGuid));
+        if (OwnLevelPersistenceEnabled())
+        {
+            try
+            {
+                CharacterDatabase.Execute(Acore::StringFormat(
+                    "DELETE FROM coa_bot_own_levels WHERE guid = {}", botGuid));
+            }
+            catch (std::exception const& error)
+            {
+                LOG_WARN("module.coa-playerbots", "BotMgr: could not clear coa_bot_own_levels for {}: {}",
+                         botGuid, error.what());
+            }
+        }
         if (bot->GetLevel() == restore)
             return;
         bot->SetLevel(restore);
@@ -666,9 +713,20 @@ void BotMgr::SyncCompanionGroupLevel(Player* bot)
         _companionLevelBeforeGroup.emplace(botGuid, bot->GetLevel());
         _persistedOwnLevel[botGuid] = bot->GetLevel();
         _persistedOwnLevelLoaded.insert(botGuid);
-        CharacterDatabase.Execute(Acore::StringFormat(
-            "INSERT INTO coa_bot_own_levels (guid, level) VALUES ({}, {}) ON DUPLICATE KEY UPDATE level = VALUES(level)",
-            botGuid, uint32(bot->GetLevel())));
+        if (OwnLevelPersistenceEnabled())
+        {
+            try
+            {
+                CharacterDatabase.Execute(Acore::StringFormat(
+                    "INSERT INTO coa_bot_own_levels (guid, level) VALUES ({}, {}) ON DUPLICATE KEY UPDATE level = VALUES(level)",
+                    botGuid, uint32(bot->GetLevel())));
+            }
+            catch (std::exception const& error)
+            {
+                LOG_WARN("module.coa-playerbots", "BotMgr: could not persist coa_bot_own_levels for {}: {}",
+                         botGuid, error.what());
+            }
+        }
     }
     bot->SetLevel(target);
     bot->InitStatsForLevel();
