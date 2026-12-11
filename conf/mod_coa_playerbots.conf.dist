@@ -726,3 +726,23 @@ CoaBots.Benchmark.Root = ""
 CoaBots.Benchmark.Scenario = "distributed"
 CoaBots.Benchmark.SuspendOnLogin = 0
 CoaBots.Dialogue.DataDir = ""
+
+
+###################################################################################################
+#     WORLD PVP
+#     CoaBots.Pvp. *
+#        A PvP-flagged companion prefers hostile, PvP-flagged real players over creatures.
+#        TargetHoldMs is the hysteresis: the chosen player is kept for at least this long
+#        (default 3000 ms) so a bot does not flip-flop between several nearby players.
+###################################################################################################
+CoaBots.Pvp.EngagePlayers = 1
+CoaBots.Pvp.SearchRadius = 40.0
+CoaBots.Pvp.TargetHoldMs = 3000
+
+###################################################################################################
+#     COMPANIONS
+#     CoaBots.Companions.PlayerSelectable
+#        Companions are ordinary player units. Keep this on so real players can click and target
+#        them (invites, healing, the PvP target priority above); off hides them from selection.
+###################################################################################################
+CoaBots.Companions.PlayerSelectable = 1

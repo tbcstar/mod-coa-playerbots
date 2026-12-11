@@ -874,6 +874,10 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
 
             if (Player* bot = botSession->GetPlayer())
             {
+                // Companions are ordinary player units: keep them clickable/targetable for real
+                // players (CoaBots.Companions.PlayerSelectable). Never leave a stale not-selectable flag.
+                if (sConfigMgr->GetOption<bool>("CoaBots.Companions.PlayerSelectable", true))
+                    bot->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                 ClampBotLevel(bot);
                 _botOnlineSince[charLowGuid] = time(nullptr);
                 LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' ({}) logged in successfully.",

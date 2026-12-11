@@ -6030,6 +6030,109 @@ std::string DebugState(Player* bot)
     return out;
 }
 
+namespace
+{
+struct WorldPvpState
+{
+    ObjectGuid target;
+    uint32 sinceMs = 0;
+};
+
+std::unordered_map<ObjectGuid, WorldPvpState>& WorldPvpStates()
+{
+    static std::unordered_map<ObjectGuid, WorldPvpState> states;
+    return states;
+}
+
+bool IsWorldPvpPlayerTarget(Player* bot, Player* other)
+{
+    if (!other || other == bot || !other->IsAlive() || !other->IsInWorld())
+        return false;
+    if (other->IsBot())
+        return false;
+    if (!bot->IsPvP() || !other->IsPvP())
+        return false;
+    if (!bot->IsInMap(other) || !bot->InSamePhase(other))
+        return false;
+    if (!bot->IsWithinLOSInMap(other))
+        return false;
+    return bot->IsValidAttackTarget(other);
+}
+
+// World PvP: a flagged companion prefers hostile, PvP-flagged real players over creatures and
+// holds one chosen target for CoaBots.Pvp.TargetHoldMs so it does not flip-flop between players.
+// Group focus takes precedence: the player the group already fights is picked first.
+void TryEngageWorldPvpPlayer(Player* bot, uint32 /*diff*/)
+{
+    if (!sConfigMgr->GetOption<bool>("CoaBots.Pvp.EngagePlayers", true))
+        return;
+    if (!bot->IsAlive() || !bot->IsPvP() || bot->InBattleground() || bot->InArena() || bot->IsInFlight())
+        return;
+
+    float const radius = sConfigMgr->GetOption<float>("CoaBots.Pvp.SearchRadius", 40.0f);
+    uint32 const holdMs = sConfigMgr->GetOption<uint32>("CoaBots.Pvp.TargetHoldMs", 3000);
+    uint32 const now = getMSTime();
+    WorldPvpState& state = WorldPvpStates()[bot->GetGUID()];
+
+    Player* best = nullptr;
+
+    if (Group* group = bot->GetGroup())
+    {
+        for (GroupReference const* ref = group->GetFirstMember(); ref && !best; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == bot || !member->IsAlive())
+                continue;
+            if (Unit* victim = member->GetVictim())
+                if (Player* pv = victim->ToPlayer(); pv && bot->GetDistance(pv) <= radius && IsWorldPvpPlayerTarget(bot, pv))
+                    best = pv;
+        }
+    }
+
+    if (!best)
+    {
+        std::list<Player*> players;
+        Acore::AnyPlayerInObjectRangeCheck checker(bot, radius, false);
+        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, checker);
+        Cell::VisitObjects(bot, searcher, radius);
+        float bestScore = -99999.0f;
+        for (Player* p : players)
+        {
+            if (!IsWorldPvpPlayerTarget(bot, p))
+                continue;
+            float score = 1000.0f - bot->GetDistance(p);
+            if (p->GetHealthPct() < 35.0f)
+                score += 50.0f;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = p;
+            }
+        }
+    }
+
+    if (!best)
+    {
+        state.target.Clear();
+        return;
+    }
+
+    if (state.target && state.target != best->GetGUID() && now - state.sinceMs < holdMs)
+        if (Player* kept = ObjectAccessor::FindPlayer(state.target))
+            if (IsWorldPvpPlayerTarget(bot, kept))
+                best = kept;
+
+    if (state.target != best->GetGUID())
+    {
+        state.target = best->GetGUID();
+        state.sinceMs = now;
+    }
+
+    if (bot->GetVictim() != best)
+        bot->Attack(best, true);
+}
+} // namespace
+
 void Update(Player* bot, uint32 diff)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::AI);
@@ -6067,6 +6170,7 @@ void Update(Player* bot, uint32 diff)
         return;
 
     BotMovement::Update(bot, diff);
+    TryEngageWorldPvpPlayer(bot, diff);
 
     // "In combat" with nobody: a dungeon creature that cannot be attacked (Utgarde Pinnacle's Flame Breath Triggers, flagged not attackable, hostile
     // and aggressive) keeps the whole party in combat for as long as it is near, and a tank in combat never goes on with the run. When nobody of the
