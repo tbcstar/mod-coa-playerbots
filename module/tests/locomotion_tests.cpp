@@ -37,6 +37,7 @@
 #include "stub/Define.h"
 #include "stub/MotionMaster.h"
 #include "stub/ObjectGuid.h"
+#include "BotFollowGuards.h"
 #include "BotMovementPrimitives.h"
 #include "BotMovementStateStore.h"
 
@@ -2541,6 +2542,19 @@ static void TestSharedNoPathCachePostReviewHardening()
     }
 }
 
+// 51. Follow/chase target eligibility (2026-12-11 production crash)
+static void TestFollowTargetEligibility()
+{
+    using BotFollowGuards::IsFollowableTarget;
+
+    CHECK(IsFollowableTarget(true, true, 0, 0));
+    CHECK(IsFollowableTarget(true, true, 571, 571));
+    CHECK(!IsFollowableTarget(false, true, 0, 0));
+    CHECK(!IsFollowableTarget(true, false, 571, 571));
+    CHECK(!IsFollowableTarget(true, true, 1, 0));
+    CHECK(!IsFollowableTarget(false, false, 1, 0));
+}
+
 int main()
 {
     std::printf("Running locomotion & navigation overhaul regression tests (Round 4, 5, 6 & Pre-Live Hardening)...\n");
@@ -2582,6 +2596,7 @@ int main()
     TestPlanningEpochSameOwnerRace();
     TestCancelledMountGenerationCannotResurrect();
     TestAutonomousNavigateMountsThroughPolicy();
+    TestFollowTargetEligibility();
 
     // Pre-live hardening tests (Tests 31-42)
     TestOldMoveToPlanCannotOverwriteNewerHoldSameOwner();

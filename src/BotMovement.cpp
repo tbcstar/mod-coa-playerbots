@@ -1,6 +1,7 @@
 #include "BotPerformance.h"
 #include "BotWorkBudget.h"
 #include "Config.h"
+#include "BotFollowGuards.h"
 #include "BotMovement.h"
 #include "dungeon/DcNavPenaltyRegistry.h"
 #include "dungeon/DungeonRuntime.h"
@@ -1678,6 +1679,9 @@ namespace BotMovement
         if (!bot || !target || !bot->IsInWorld() || !bot->IsAlive())
             return {};
 
+        if (!BotFollowGuards::IsFollowableTarget(target->IsInWorld(), target->IsAlive(), target->GetMapId(), bot->GetMapId()))
+            return {};
+
         if (IsExternallyControlled(bot))
             return {};
 
@@ -1731,6 +1735,9 @@ namespace BotMovement
     LocomotionToken Chase(Player* bot, MoveOwner owner, Unit* target, float minRange, float maxRange, float angle)
     {
         if (!bot || !target || !bot->IsInWorld() || !bot->IsAlive())
+            return {};
+
+        if (!BotFollowGuards::IsFollowableTarget(target->IsInWorld(), target->IsAlive(), target->GetMapId(), bot->GetMapId()))
             return {};
 
         if (IsExternallyControlled(bot))

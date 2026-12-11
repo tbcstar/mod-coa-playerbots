@@ -1,4 +1,4 @@
-﻿#include "BotPerformance.h"
+#include "BotPerformance.h"
 #include "BotScheduling.h"
 #include "BotWorkBudget.h"
 #include "training/TrainingArenaManager.h"
@@ -14,6 +14,7 @@
 #include "AscensionClassServiceBridge.h"
 #include "AscensionCoATalentData.h"
 #include "BotAI.h"
+#include "BotFollowGuards.h"
 #include "BotMovement.h"
 #include "BotEconomy.h"
 #include "engine/SpecStrategyRegistry.h"
@@ -1087,7 +1088,7 @@ void BotMgr::FinishPendingTeleport(WorldSession* session)
     {
         if (Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
         {
-            if (leader != bot)
+            if (leader != bot && BotFollowGuards::IsFollowableTarget(leader->IsInWorld(), leader->IsAlive(), leader->GetMapId(), bot->GetMapId()))
                 BotMovement::Follow(bot, MoveOwner::Travel, leader, BotAI::ComputeFollowDistance(bot), BotAI::ComputeFollowAngle(bot));
         }
     }
@@ -4058,7 +4059,11 @@ void BotMgr::Update(uint32 diff)
         std::vector<WorldSession*> due;
         due.swap(_pendingTeleportAck);
         for (WorldSession* session : due)
+        {
+            if (std::find(_botSessions.begin(), _botSessions.end(), session) == _botSessions.end())
+                continue;
             FinishPendingTeleport(session);
+        }
     }
 
     // Safety net for teleports nothing explicitly queued an ack for. A spell-driven teleport -- a
