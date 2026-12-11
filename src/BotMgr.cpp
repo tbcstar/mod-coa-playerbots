@@ -3999,7 +3999,6 @@ void BotMgr::Update(uint32 diff)
     }
     UpdateCompanionResurrects(diff);
     LazyUpdate(diff);
-    BotRoleSwitch::Update(diff);
     ProcessKillEvents();
     {
         CoaBotPerf::Scope scope(CoaBotPerf::Metric::ManagerGear);

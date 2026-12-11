@@ -187,18 +187,22 @@ CoaBots.SpecBalance.MinHealerCount = 10
 # 但只在表里有该 guid 的行时才生效；删表即恢复旧行为。
 CoaBots.RoleRoster.Enable = 1
 
-# 按需切职能：真实玩家队伍缺坦/缺奶时，把一个不在战斗、恰好在同一队里的机器人切到缺的职责
-# （换专精 + 按需换装），并在 coa_bot_role 记下新职责，下次登录仍按新职责应用。只对真实玩家
-# 所在队伍触发（OnlyRealPlayerGroups=1）；玩家角色永远不会被选为切换目标。
-CoaBots.RoleSwitch.Enable = 1
+# 按需切职能（事件触发）：真实玩家队伍缺坦/缺奶时，只在该成员「进入队伍」的那一刻把一个
+# 不在战斗、恰好在这个队伍里的机器人切到缺的职责（换专精 + 可选换装），并在 coa_bot_role
+# 记下新职责，下次登录仍按新职责应用。只对真实玩家所在队伍触发（OnlyRealPlayerGroups=1）；
+# 玩家角色永远不会被选为切换目标。
+# 没有周期扫描：进队评估一次，同一机器人在同一队伍里只切一次（离组/解散清记录）；离开队伍
+# 不触发补位。战斗中进组的机器人跳过且不重试，等下一次进组或手动切换。
+CoaBots.RoleSwitch.Enable = 0
 # 同一机器人两次自动切换之间的冷却（毫秒）。
 CoaBots.RoleSwitch.CooldownMs = 120000
-# 切换成功后是否顺带补装（走 BotGear 队列，按新职责重评）。
-CoaBots.RoleSwitch.GearRefit = 1
+# 进组时若队伍缺坦/缺奶，是否自动切一次（0 = 只记录不切）。
+CoaBots.RoleSwitch.OnGroupJoin = 1
+# 切换成功后是否顺带补装（走 BotGear 队列，按新职责重评）。默认关闭：一次切职约写 8 条装备
+# 记录，只在明确需要换装时打开。
+CoaBots.RoleSwitch.GearRefit = 0
 # 只处理包含真实玩家的队伍；0 = 纯机器人队伍也允许自动补位。
 CoaBots.RoleSwitch.OnlyRealPlayerGroups = 1
-# 每轮检查最多自动切几个（防抖）。
-CoaBots.RoleSwitch.MaxPerCycle = 2
 
 # 治疗目标的血量降到多低（百分比）时，治疗机器人会打破阵型/停止跟随来施放治疗，
 # 即使没有其他事情发生（没有活跃的队伍战斗）。低于此值，治疗总会发生；高于此值，

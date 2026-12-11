@@ -7,19 +7,22 @@
 #include "Chat.h"
 #include "Config.h"
 #include "Group.h"
+#include "GroupScript.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <iterator>
 #include <unordered_map>
-#include <vector>
 
 namespace
 {
     std::unordered_map<uint32, std::chrono::steady_clock::time_point> s_nextSwitchAt;
-    uint32 s_checkTimer = 0;
-    constexpr uint32 CHECK_INTERVAL_MS = 10000;
+    // Bot guid -> group guid counter it has already been switched in. This is the idempotence
+    // record: one switch (and at most one gear refit) per bot per group, cleared on leave/disband.
+    std::unordered_map<uint32, uint32> s_lastSwitchGroup;
 
     bool Capable(uint8 classId, BotRoleRoster::Role role)
     {
@@ -61,6 +64,12 @@ namespace
     {
         auto it = s_nextSwitchAt.find(guid);
         return it == s_nextSwitchAt.end() || std::chrono::steady_clock::now() >= it->second;
+    }
+
+    bool AlreadySwitchedInGroup(uint32 botGuid, Group* group)
+    {
+        auto it = s_lastSwitchGroup.find(botGuid);
+        return it != s_lastSwitchGroup.end() && it->second == group->GetGUID().GetCounter();
     }
 }
 
@@ -152,7 +161,14 @@ bool TrySwitch(Player* bot, BotRoleRoster::Role target, char const* reason, Chat
     s_nextSwitchAt[guid] = std::chrono::steady_clock::now() + std::chrono::milliseconds(cooldownMs);
     BotAI::SetRole(bot->GetGUID(), targetRole);
 
-    if (sConfigMgr->GetOption<bool>("CoaBots.RoleSwitch.GearRefit", true))
+    // Remember which group this switch belongs to: the join hook never switches the same bot
+    // twice inside one group, and a fresh group (or rejoining after leaving) starts a new record.
+    if (Group* currentGroup = bot->GetGroup())
+        s_lastSwitchGroup[guid] = currentGroup->GetGUID().GetCounter();
+    else
+        s_lastSwitchGroup.erase(guid);
+
+    if (sConfigMgr->GetOption<bool>("CoaBots.RoleSwitch.GearRefit", false))
         BotGear::Queue(bot);
 
     auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
@@ -165,66 +181,113 @@ bool TrySwitch(Player* bot, BotRoleRoster::Role target, char const* reason, Chat
     return true;
 }
 
-void Update(uint32 diff)
+void OnGroupMemberAdded(Group* group, ObjectGuid memberGuid)
 {
+    if (!group)
+        return;
     if (!sConfigMgr->GetOption<bool>("CoaBots.RoleSwitch.Enable", false))
         return;
-
-    s_checkTimer += diff;
-    if (s_checkTimer < CHECK_INTERVAL_MS)
+    if (!sConfigMgr->GetOption<bool>("CoaBots.RoleSwitch.OnGroupJoin", true))
         return;
-    s_checkTimer = 0;
+
+    // Battleground/Battlefield raids are filled by their own machinery; they are not the
+    // player-party composition this feature exists for. Raids (>5) are out of scope too.
+    if (group->isBGGroup() || group->isBFGroup() || group->isRaidGroup())
+        return;
+    if (group->GetMembersCount() > 5)
+        return;
 
     bool const onlyRealPlayerGroups = sConfigMgr->GetOption<bool>("CoaBots.RoleSwitch.OnlyRealPlayerGroups", true);
+    if (onlyRealPlayerGroups && !sBotMgr->HasRealPlayerMember(group))
+        return;
+
+    bool const needTank = RoleCount(group, BotRoleRoster::Role::Tank) == 0;
+    bool const needHealer = RoleCount(group, BotRoleRoster::Role::Healer) == 0;
+    if (!needTank && !needHealer)
+        return;
+
+    BotRoleRoster::Role const missing = needTank ? BotRoleRoster::Role::Tank : BotRoleRoster::Role::Healer;
     uint32 const cooldownMs = sConfigMgr->GetOption<uint32>("CoaBots.RoleSwitch.CooldownMs", 120000);
-    uint32 const maxSwitchesPerCycle = sConfigMgr->GetOption<uint32>("CoaBots.RoleSwitch.MaxPerCycle", 2);
-    uint32 switches = 0;
 
-    std::vector<ObjectGuid> handledGroups;
-    for (Player* bot : sBotMgr->GetOnlineBots())
+    auto attempt = [&](Player* member) -> bool
     {
-        if (!bot || switches >= maxSwitchesPerCycle)
-            break;
-        Group* group = bot->GetGroup();
-        if (!group)
-            continue;
-        if (std::find(handledGroups.begin(), handledGroups.end(), group->GetGUID()) != handledGroups.end())
-            continue;
-        handledGroups.push_back(group->GetGUID());
-        if (group->GetMembersCount() >= 5)
-            continue;
-
-        if (onlyRealPlayerGroups && !sBotMgr->HasRealPlayerMember(group))
-            continue;
-
-        BotRoleRoster::Role missing;
-        bool needTank = RoleCount(group, BotRoleRoster::Role::Tank) == 0;
-        bool needHealer = RoleCount(group, BotRoleRoster::Role::Healer) == 0;
-        if (!needTank && !needHealer)
-            continue;
-        missing = needTank ? BotRoleRoster::Role::Tank : BotRoleRoster::Role::Healer;
-
-        for (GroupReference* ref = group->GetFirstMember(); ref && switches < maxSwitchesPerCycle; ref = ref->next())
+        if (!member || !member->IsInWorld() || !sBotMgr->IsBotPlayer(member))
+            return false;
+        uint32 const botGuid = member->GetGUID().GetCounter();
+        if (AlreadySwitchedInGroup(botGuid, group))
+            return false;
+        if (!CooldownElapsed(botGuid, cooldownMs))
+            return false;
+        if (member->IsInCombat())
         {
-            Player* member = ref->GetSource();
-            if (!member || !sBotMgr->IsBotPlayer(member) || member->IsInCombat())
-                continue;
-            uint32 const guid = member->GetGUID().GetCounter();
-            if (!CooldownElapsed(guid, cooldownMs))
-                continue;
-            if (!Capable(member->getClass(), missing))
-                continue;
-            uint32 const memberSpec = member->GetPlayerSetting("core.ascension_active_spec", 0).value;
-            if (BotAI::GetRoleForClassSpec(member->getClass(), memberSpec) ==
-                (missing == BotRoleRoster::Role::Tank ? BotRole::Tank : BotRole::Healer))
-                continue;
-
-            char reason[64];
-            snprintf(reason, sizeof(reason), "party missing %s", BotRoleRoster::RoleName(missing));
-            if (TrySwitch(member, missing, reason))
-                ++switches;
-            break;
+            // Deliberate: no retry once the fight ends (that would need a periodic scan). The
+            // next join -- or a manual role switch -- is the recovery path.
+            LOG_INFO("module.coa-playerbots",
+                "BotRoleSwitch: '{}' joined a party missing {} while in combat; skipping the join switch (no retry until the next join).",
+                member->GetName(), BotRoleRoster::RoleName(missing));
+            return false;
         }
-    }
+        if (!Capable(member->getClass(), missing))
+            return false;
+        uint32 const memberSpec = member->GetPlayerSetting("core.ascension_active_spec", 0).value;
+        BotRole const missingRole = missing == BotRoleRoster::Role::Tank ? BotRole::Tank : BotRole::Healer;
+        if (BotAI::GetRoleForClassSpec(member->getClass(), memberSpec) == missingRole)
+            return false;
+
+        char reason[64];
+        snprintf(reason, sizeof(reason), "party missing %s on join", BotRoleRoster::RoleName(missing));
+        return TrySwitch(member, missing, reason);
+    };
+
+    // Start with the member that just joined; then look at the party it joined. At most one
+    // switch happens per join event (the next join re-evaluates, and idempotence blocks repeats).
+    if (Player* added = ObjectAccessor::FindPlayer(memberGuid))
+        if (attempt(added))
+            return;
+
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (attempt(ref->GetSource()))
+            return;
+}
+
+void OnGroupMemberRemoved(Group* /*group*/, ObjectGuid memberGuid)
+{
+    s_lastSwitchGroup.erase(memberGuid.GetCounter());
+}
+
+void OnGroupDisband(Group* group)
+{
+    if (!group)
+        return;
+    uint32 const groupGuid = group->GetGUID().GetCounter();
+    for (auto it = s_lastSwitchGroup.begin(); it != s_lastSwitchGroup.end();)
+        it = it->second == groupGuid ? s_lastSwitchGroup.erase(it) : std::next(it);
 }
 } // namespace BotRoleSwitch
+
+class CoaBotRoleSwitchScript : public GroupScript
+{
+public:
+    CoaBotRoleSwitchScript() : GroupScript("CoaBotRoleSwitch") { }
+
+    void OnAddMember(Group* group, ObjectGuid guid) override
+    {
+        BotRoleSwitch::OnGroupMemberAdded(group, guid);
+    }
+
+    void OnRemoveMember(Group* group, ObjectGuid guid, RemoveMethod /*method*/, ObjectGuid /*kicker*/,
+        char const* /*reason*/) override
+    {
+        BotRoleSwitch::OnGroupMemberRemoved(group, guid);
+    }
+
+    void OnDisband(Group* group) override
+    {
+        BotRoleSwitch::OnGroupDisband(group);
+    }
+};
+
+void AddSC_coa_bot_role_switch_script()
+{
+    new CoaBotRoleSwitchScript();
+}
