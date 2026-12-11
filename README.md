@@ -104,6 +104,55 @@ See [INSTALL.md](INSTALL.md) for the manager walkthrough, manual precompiled ins
 
 ---
 
+## Compared with mod-playerbots
+
+Behaviour in this module was researched against [mod-playerbots](https://github.com/mod-playerbots/mod-playerbots) (the SquidBots/IKE3 lineage). That project is a reference for *what* companions should do, not a code source: this module is `AGPL-3.0-only` while upstream is `GPL-2.0` per its repository metadata, so verbatim code reuse is not license-compatible; behaviour and architecture study is what we take from it.
+
+### Where the two differ today
+
+- **Rotation coverage.** `BotClassRotations.cpp` dispatches 13 custom classes plus 2 dedicated healer branches, and nine `BotClassRotations<Class>.cpp` files hold the per-class profiles. Upstream keeps one strategy class per specialization, so its breadth across specs is wider.
+- **Instance play.** Upstream loads instance strategies on entry (`ApplyInstanceStrategies`) and avoids ground AoE (`AutoAvoidAoe`). This module has boss knowledge, dungeon encounter data and an avoidance engine with danger tiers, but no entry-time strategy selection, so pulls and positioning in instances rely on the generic combat layer.
+- **Small-unit command vocabulary.** Upstream exposes pull/wait/mark discipline (Rti-style focus marking). Here `BotAI::SetManualCommand` carries a `pullTarget`, but there is no marking or wait-for-tank layer — word-boundary search over `src/` finds only four `pullTarget` references, all in that manual command path.
+- **Life flow.** Upstream covers questing automation, mail, auto-trade on item mention, guild tasks and BG/Arena signups. Here trades, guild banking, LFG/BG filling and craft orders exist; questing runs through this module's own open-world layer rather than an RPG engine.
+- **Population orchestration.** Upstream defines activity levels (idle bots stay mostly inactive) and level brackets. Here distance-based scheduling exists but is opt-in and off by default.
+
+### Recommended order of work
+
+Ordered by player-visible value per unit of effort:
+
+1. **Complete the rotation coverage** — players judge companions by damage/healing numbers first.
+2. **Load instance strategies on entry** — pulls, detours and "don't stand in the fire" are what makes or breaks a dungeon run with companions.
+3. **Keep the role mix on target** — a group without a tank or healer is unusable; see the capacity note below on how the current roster drifts towards DPS.
+4. **Life-flow conveniences** — need/greed by item level, mail, trade on item mention — small, self-contained, felt every session.
+5. **Event broadcasts and level-bracket population** — makes the world feel inhabited and fills battlegrounds.
+
+### What not to copy
+
+- **Code**: `AGPL-3.0-only` here vs `GPL-2.0` upstream — no direct copying; keep behaviour reference only.
+- **The whole AI framework or its RPG/quest engine**: both are welded to upstream's own bot registry, database layout and LFG extensions, and would fight this module's `BotMgr` and custom-class system.
+- **Upstream default configuration values**: its defaults assume its own activity model. With hundreds of companions on one world thread, each enabled default has to be measured here.
+
+## Capacity and role-mix reference
+
+Measured on an 8 vCPU / 15 GiB host with the test database, single world thread, companions at level 1-60:
+
+| Online companions | `World::Update` P50 / P95 / P99 / max | RSS | worldserver CPU | Available RAM |
+|---|---|---|---|---|
+| 50 | 1 / 7 / 9 / 20 ms | 4.8 GiB | ~170% | 8.0 GiB |
+| 100 | 1 / 7 / 9 / 16 ms | 4.6 GiB | ~185% | 8.1 GiB |
+| 200 | 2 / 10 / 20 / 23 ms | 5.0 GiB | ~225% | 7.8 GiB |
+| 400 | 4 / 13 / 28 / 34 ms | 5.2 GiB | ~215% | 7.6 GiB |
+
+400 companions fit comfortably on that host. The two things to watch when going higher are the login/spawn burst (see below) and the role mix.
+
+**Role mix.** Role counts are tallied whenever the auto-login queue drains and logged as `BotMgr: online bot roles: <total> total (<tanks> tanks, <healers> healers, <dps> dps, <other> other)`; read the last line with `grep 'online bot roles' logs/Server.log | tail -1`. Spawning new companions does not re-balance the existing roster, so a population grown from an early DPS-heavy batch stays DPS-heavy — a measured 400-bot population settled at 42 tanks / 25 healers / 332 DPS. Balancing needs either a re-role pass or a spawn policy that prefers tanks and healers while the mix is short.
+
+**Login/spawn bursts and deadlocks.** Creating and logging in companions in large batches produces `[1213] Deadlock found when trying to get lock` errors on `character_inventory` (`REPLACE INTO ... (guid, bag, slot, item)`) and `characters` (`UPDATE characters SET ...`): concurrent equipment writes for adjacent character ids overlap their InnoDB gap locks under MySQL's default `REPEATABLE-READ`. Measured: ~10 deadlocked writes when 50 companions log in at boot, 45-55 when 30+ characters are created and logged in per burst. The affected statements are retried by the caller and the session survives, but the writes are lost, so batch sizes for creation and login should stay small, or the characters database should run `READ-COMMITTED` (or the write path should be serialized).
+
+---
+
+---
+
 ## Documentation
 
 - [INSTALL.md](INSTALL.md) — Detailed setup, installation and troubleshooting guide.
