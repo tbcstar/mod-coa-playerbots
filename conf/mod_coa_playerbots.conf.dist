@@ -135,10 +135,12 @@ CoaBots.LfgFill.PlayerQueue.WaitMs = 15000
 # 默认关闭。
 CoaBots.AutoQueueDungeon.Enable = 0
 
-# 社区天赋构建数据的路径（参见模块自身仓库中的 reference/ascensionsidekick-level-builds.json，
-# 来源于 ascensionsidekick.com），机器人在升级时使用它来花费真实的天赋点。留空则使用内置搜索
-# （检查相对于工作目录、上一级、上两级以及硬编码的开发机路径作为最后手段）--
-# 仅当文件位于这些位置都找不到的地方时才设置此项。
+# 天赋构建参考数据的路径。默认优先读取模块 reference/wowstar-talent-builds.json：
+# 由 tools/import_wowstar_builds.py 从 wowstar.online/talent/data/builds.js 抓取，文件里带来源
+# URL、站点版本、抓取日期与输入文件 sha256；游戏内用 ".botcmd talenttest" 可查看某个 bot 的
+# 方案来自哪一版。找不到时回退 reference/ascensionsidekick-level-builds.json（社区数据）。
+# 留空则按以下顺序查找：工作目录 reference/、上一级、上两级、模块目录；
+# 文件不在这几处时，再把此项设为绝对/相对路径。
 CoaBots.TalentBuildsPath = ""
 
 # 10 级以下的机器人还没有专精。一旦机器人达到 10 级且没有专精，它会从社区构建数据中分配一个专精，

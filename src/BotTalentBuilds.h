@@ -32,6 +32,8 @@ namespace BotTalentBuilds
         std::string clsName;
         std::string specName;
         std::string role;
+        // Where this plan came from: "wowstar:<id> <source URL>" or the legacy file name.
+        std::string reference;
         std::vector<TalentPick> picks;
     };
 
@@ -57,7 +59,12 @@ namespace BotTalentBuilds
     uint32 ChooseRebornSpec(Player* bot);
 
     // Debug: why each pick of the bot's build up to its level was or was not accepted by the talent budget (one line per refused pick).
+    // Also reports which reference file/version the plan came from.
     std::string DescribeBuildPicks(Player* bot);
+
+    // Provenance of the loaded reference file: source URL, site version, fetch date and input hash
+    // for the wowstar pipeline, or the legacy file name.
+    std::string ReferenceProvenance();
 
     // Chooses and assigns a specialization around level 10 if none is set.
     // Weighted toward roles the current bot population is short on (Tanks < 20%, Healers < 20%).

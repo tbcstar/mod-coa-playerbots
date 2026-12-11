@@ -20,6 +20,8 @@
 #include "Player.h"
 #include "SpellMgr.h"
 #include <algorithm>
+#include <cctype>
+#include <atomic>
 #include <boost/bind/placeholders.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
@@ -27,6 +29,7 @@
 #include <fstream>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace BotTalentBuilds
 {
@@ -35,6 +38,11 @@ namespace
 std::unordered_map<uint32, TalentBuild> s_builds;
 std::mutex s_buildsMutex;
 bool s_initialized = false;
+
+std::atomic<uint32> s_lookups{0};
+std::atomic<uint32> s_hits{0};
+std::unordered_set<uint32> s_missLogged;
+std::mutex s_missMutex;
 
 // Warcraft Reborn talent builds: one 51-point plan per class and spec (see RebornTalentBuilds.inc).
 struct RebornPick
@@ -99,7 +107,14 @@ std::string FindBuildsJsonPath()
     if (!configPath.empty() && std::filesystem::exists(configPath))
         return configPath;
 
+    // The wowstar pipeline output comes first: it is the maintained reference with page
+    // provenance (source URL, site version, fetch date). The ascensionsidekick file stays as
+    // the fallback so older installs keep working without touching their config.
     std::vector<std::string> candidates = {
+        "reference/wowstar-talent-builds.json",
+        "../reference/wowstar-talent-builds.json",
+        "../../reference/wowstar-talent-builds.json",
+        "../mod-coa-playerbots/reference/wowstar-talent-builds.json",
         "reference/ascensionsidekick-level-builds.json",
         "../reference/ascensionsidekick-level-builds.json",
         "../../reference/ascensionsidekick-level-builds.json",
@@ -113,7 +128,148 @@ std::string FindBuildsJsonPath()
     }
     return "";
 }
+
+// The wowstar reference file wraps the published builds in a provenance header and stores each
+// build's allocation as {entry, rank}; the row level comes from the talent table. Builds whose
+// allocation does not resolve against CoATalentData are dropped with a warning instead of
+// silently creating an empty plan.
+void LoadWowstarBuilds(boost::property_tree::ptree const& pt, std::string& provenance)
+{
+    auto source = pt.get_child_optional("source");
+    if (source)
+    {
+        provenance = "url=" + source->get<std::string>("url", "?") +
+            " siteVersion=" + source->get<std::string>("siteVersion", "?") +
+            " fetchedAt=" + source->get<std::string>("fetchedAt", "?") +
+            " sha256=" + source->get<std::string>("inputSha256", "?").substr(0, 16);
+    }
+
+    auto builds = pt.get_child_optional("builds");
+    if (!builds)
+        return;
+
+    // wowstar publishes global spec row ids, while BotAI keys specs by (CoA class id, local
+    // spec id); the ids differ for most classes, the English spec names match. Build a
+    // name -> (classId, specId) index from the bot spec table and translate while loading so
+    // plans land under the same key GetBuild()/ApplyBuildForLevel() look up.
+    std::unordered_map<std::string, std::pair<uint8, uint32>> keyBySpecName;
+    for (uint8 classId = 12; classId <= 32; ++classId)
+        for (BotAI::SpecInfo const& spec : BotAI::GetAllSpecs(classId))
+        {
+            std::string name = spec.name ? spec.name : "";
+            std::transform(name.begin(), name.end(), name.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            keyBySpecName.emplace(std::move(name), std::make_pair(classId, spec.specId));
+        }
+
+    uint32 dropped = 0;
+    for (auto const& buildPair : *builds)
+    {
+        boost::property_tree::ptree const& node = buildPair.second;
+        TalentBuild build;
+        build.specId = node.get<uint32>("specId", 0);
+        build.clsName = node.get<std::string>("classEn", "");
+        build.specName = node.get<std::string>("specEn", "");
+        build.role = node.get<std::string>("roleZh", node.get<std::string>("role", ""));
+        std::string const buildId = node.get<std::string>("id", "");
+        std::string const buildSource = node.get<std::string>("source", "");
+        build.reference = "wowstar:" + buildId + (buildSource.empty() ? "" : " <" + buildSource + ">");
+
+        auto picks = node.get_child_optional("picks");
+        if (!picks || build.specId == 0)
+        {
+            ++dropped;
+            continue;
+        }
+
+        for (auto const& pickPair : *picks)
+        {
+            TalentPick pick;
+            pick.entryId = pickPair.second.get<uint32>("entry", 0);
+            pick.rank = pickPair.second.get<uint8>("rank", 0);
+            if (!pick.entryId || !pick.rank)
+                continue;
+
+            AscensionCompatData::CoATalentEntry const* entry = FindTalentEntry(pick.entryId);
+            if (!entry)
+                continue;
+
+            pick.level = pickPair.second.get<uint8>("level", entry->RequiredLevel);
+            pick.tree = 0;
+            pick.spellId = ResolveTalentSpellId(pick.entryId, pick.rank);
+            build.picks.push_back(pick);
+        }
+
+        std::string nameKey = build.specName;
+        std::transform(nameKey.begin(), nameKey.end(), nameKey.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        auto keyItr = keyBySpecName.find(nameKey);
+        if (keyItr != keyBySpecName.end())
+        {
+            build.classId = keyItr->second.first;
+            build.specId = keyItr->second.second;
+        }
+
+        if (!build.classId || build.picks.empty())
+        {
+            ++dropped;
+            continue;
+        }
+
+        // ApplyBuildForLevel stops at the first pick above the bot's level, so the plan must be
+        // ordered by row level (the published file is ordered by the talent UI, not by level).
+        std::stable_sort(build.picks.begin(), build.picks.end(),
+            [](TalentPick const& a, TalentPick const& b) { return a.level < b.level; });
+
+        s_builds[MakeBuildKey(build.classId, build.specId)] = std::move(build);
+    }
+
+    if (dropped)
+        LOG_WARN("module.coa-playerbots", "BotTalentBuilds: dropped {} wowstar build(s) whose allocation does not resolve against the talent table.", dropped);
+}
+
+void LoadLegacyBuilds(boost::property_tree::ptree const& pt)
+{
+    for (auto const& pair : pt)
+    {
+        // Key format "{classId}:{specId}"
+        std::string keyStr = pair.first;
+        auto colonPos = keyStr.find(':');
+        if (colonPos == std::string::npos)
+            continue;
+
+        uint8 classId = uint8(std::stoul(keyStr.substr(0, colonPos)));
+        uint32 specId = uint32(std::stoul(keyStr.substr(colonPos + 1)));
+
+        TalentBuild build;
+        build.classId = classId;
+        build.specId = specId;
+        build.clsName = pair.second.get<std::string>("cls", "");
+        build.specName = pair.second.get<std::string>("spec", "");
+        build.role = pair.second.get<std::string>("role", "");
+        build.reference = "ascensionsidekick-level-builds.json";
+
+        if (auto picksOpt = pair.second.get_child_optional("picks"))
+        {
+            for (auto const& pickPair : *picksOpt)
+            {
+                TalentPick pick;
+                pick.level = pickPair.second.get<uint8>("level", 0);
+                pick.tree = pickPair.second.get<uint8>("tree", 0);
+                pick.entryId = pickPair.second.get<uint32>("entry", 0);
+                pick.rank = pickPair.second.get<uint8>("rank", 0);
+                pick.spellId = ResolveTalentSpellId(pick.entryId, pick.rank);
+
+                build.picks.push_back(pick);
+            }
+        }
+
+        s_builds[MakeBuildKey(classId, specId)] = std::move(build);
+    }
+}
 } // anonymous namespace
+
+std::string s_referenceProvenance = "none";
 
 void Initialize()
 {
@@ -124,7 +280,7 @@ void Initialize()
     std::string jsonPath = FindBuildsJsonPath();
     if (jsonPath.empty())
     {
-        LOG_WARN("module.coa-playerbots", "BotTalentBuilds: could not locate ascensionsidekick-level-builds.json.");
+        LOG_WARN("module.coa-playerbots", "BotTalentBuilds: could not locate a talent build reference file.");
         s_initialized = true;
         return;
     }
@@ -134,41 +290,10 @@ void Initialize()
         boost::property_tree::ptree pt;
         boost::property_tree::read_json(jsonPath, pt);
 
-        for (auto const& pair : pt)
-        {
-            // Key format "{classId}:{specId}"
-            std::string keyStr = pair.first;
-            auto colonPos = keyStr.find(':');
-            if (colonPos == std::string::npos)
-                continue;
-
-            uint8 classId = uint8(std::stoul(keyStr.substr(0, colonPos)));
-            uint32 specId = uint32(std::stoul(keyStr.substr(colonPos + 1)));
-
-            TalentBuild build;
-            build.classId = classId;
-            build.specId = specId;
-            build.clsName = pair.second.get<std::string>("cls", "");
-            build.specName = pair.second.get<std::string>("spec", "");
-            build.role = pair.second.get<std::string>("role", "");
-
-            if (auto picksOpt = pair.second.get_child_optional("picks"))
-            {
-                for (auto const& pickPair : *picksOpt)
-                {
-                    TalentPick pick;
-                    pick.level = pickPair.second.get<uint8>("level", 0);
-                    pick.tree = pickPair.second.get<uint8>("tree", 0);
-                    pick.entryId = pickPair.second.get<uint32>("entry", 0);
-                    pick.rank = pickPair.second.get<uint8>("rank", 0);
-                    pick.spellId = ResolveTalentSpellId(pick.entryId, pick.rank);
-
-                    build.picks.push_back(pick);
-                }
-            }
-
-            s_builds[MakeBuildKey(classId, specId)] = std::move(build);
-        }
+        if (pt.get_child_optional("builds"))
+            LoadWowstarBuilds(pt, s_referenceProvenance);
+        else
+            LoadLegacyBuilds(pt);
 
         // Picks resolve against mod-ascension-compat's talent table, which it loads from the client
         // DBCs in its own OnStartup. If that ever runs after this, every pick resolves to 0 and no bot
@@ -184,8 +309,32 @@ void Initialize()
                     ++unresolved;
             }
 
-        LOG_INFO("module.coa-playerbots", "BotTalentBuilds: successfully loaded {} talent builds from '{}' ({} picks, {} unresolved).",
-            s_builds.size(), jsonPath, picks, unresolved);
+        LOG_INFO("module.coa-playerbots", "BotTalentBuilds: loaded {} talent builds from '{}' ({} picks, {} unresolved). Reference: {}",
+            s_builds.size(), jsonPath, picks, unresolved, s_referenceProvenance);
+
+        // Coverage self-check: say exactly which class:spec combos have no plan instead of letting
+        // each bot's ApplyBuildForLevel fail silently later.
+        uint32 covered = 0;
+        uint32 known = 0;
+        std::string missing;
+        for (uint8 classId = 12; classId <= 32; ++classId)
+        {
+            for (BotAI::SpecInfo const& spec : BotAI::GetAllSpecs(classId))
+            {
+                ++known;
+                if (s_builds.find(MakeBuildKey(classId, spec.specId)) != s_builds.end())
+                {
+                    ++covered;
+                }
+                else if (missing.size() < 700)
+                {
+                    missing += std::to_string(classId) + ":" + std::to_string(spec.specId) + " ";
+                }
+            }
+        }
+
+        LOG_INFO("module.coa-playerbots", "BotTalentBuilds: coverage {}/{} class:spec combos from the table; without a build: {}",
+            covered, known, missing.empty() ? "none" : missing);
     }
     catch (std::exception const& ex)
     {
@@ -195,14 +344,42 @@ void Initialize()
     s_initialized = true;
 }
 
+std::string ReferenceProvenance()
+{
+    if (s_referenceProvenance != "none")
+        return s_referenceProvenance;
+    for (auto const& [key, build] : s_builds)
+        if (!build.reference.empty())
+            return build.reference;
+    return "none";
+}
+
 TalentBuild const* GetBuild(uint8 classId, uint32 specId)
 {
     if (!s_initialized)
         Initialize();
 
+    ++s_lookups;
     auto itr = s_builds.find(MakeBuildKey(classId, specId));
     if (itr != s_builds.end())
+    {
+        ++s_hits;
+        if (s_lookups == s_hits + 250u)
+            LOG_INFO("module.coa-playerbots", "BotTalentBuilds: lookup hit rate {}% ({} hits / {} lookups).",
+                uint32(double(s_hits) * 100.0 / double(s_lookups)), s_hits.load(), s_lookups.load());
         return &itr->second;
+    }
+
+    // Say which spec has no build once per (class,spec) instead of a silent no-op for every bot.
+    {
+        std::lock_guard<std::mutex> lock(s_missMutex);
+        if (s_missLogged.insert(MakeBuildKey(classId, specId)).second)
+        {
+            char const* specName = BotAI::GetSpecName(classId, specId);
+            LOG_INFO("module.coa-playerbots", "BotTalentBuilds: no build for class {} spec {} '{}'; this spec keeps its starting talents only.",
+                uint32(classId), specId, specName ? specName : "unknown");
+        }
+    }
 
     return nullptr;
 }
@@ -351,7 +528,8 @@ std::string DescribeBuildPicks(Player* bot)
     if (!build)
         return "no build for class " + std::to_string(bot->getClass()) + " spec " + std::to_string(specId);
 
-    std::string out = "level " + std::to_string(bot->GetLevel()) + ", spec " + std::to_string(specId) + ", " + std::to_string(build->picks.size()) + " picks\n";
+    std::string out = "build source: " + build->reference + " | reference: " + ReferenceProvenance() + "\n";
+    out += "level " + std::to_string(bot->GetLevel()) + ", spec " + std::to_string(specId) + ", " + std::to_string(build->picks.size()) + " picks\n";
     for (TalentPick const& pick : build->picks)
     {
         if (pick.level > std::min<uint8>(bot->GetLevel(), 60))
