@@ -2467,10 +2467,6 @@ void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetNa
     packet << uint32(0);
     session->HandleGroupInviteOpcode(packet);
 
-    {
-        Player* invited = ObjectAccessor::FindPlayerByName(targetName, false);
-        LOG_INFO("module.coa-playerbots", "BotMgr: invite diag inviter='{}' lvl={} target='{}' found={} lvl={} targetGroupInvite={} twoSide={} partyReq={}", bot->GetName(), uint32(bot->GetLevel()), targetName, invited ? 1 : 0, invited ? uint32(invited->GetLevel()) : 0, (invited && invited->GetGroupInvite()) ? 1 : 0, sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GROUP) ? 1 : 0, sWorld->getIntConfig(CONFIG_PARTY_LEVEL_REQ));
-    }
 
     if (handler)
         handler->PSendSysMessage("BotMgr: '{}' invited '{}' -- check .botcmd acceptinvite on the target if it's another bot.", bot->GetName(), targetName);
@@ -3857,6 +3853,88 @@ void BotMgr::UpdateTrades(uint32 diff)
     }
 }
 
+namespace
+{
+    constexpr uint32 BOT_RESURRECT_RETRY_MS = 5000;
+
+    // The first spell a companion knows that actually resurrects a player body. CoA's custom
+    // classes keep their own healer kits, so the effect chain is checked instead of a hardcoded
+    // spell list.
+    uint32 FindResurrectionSpell(Player* bot)
+    {
+        for (PlayerSpellMap::const_iterator itr = bot->GetSpellMap().begin(); itr != bot->GetSpellMap().end(); ++itr)
+        {
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(itr->first);
+            if (!info)
+                continue;
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (info->Effects[i].Effect == SPELL_EFFECT_RESURRECT)
+                    return itr->first;
+        }
+        return 0;
+    }
+}
+
+void BotMgr::UpdateCompanionResurrects(uint32 diff)
+{
+    static uint32 timer = 0;
+    timer += diff;
+    if (timer < 1000)
+        return;
+    timer = 0;
+
+    uint32 const now = getMSTime();
+    for (WorldSession* session : _botSessions)
+    {
+        Player* bot = session->GetPlayer();
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat())
+            continue;
+        if (bot->GetMap() && bot->GetMap()->IsBattlegroundOrArena())
+            continue;
+        Group* group = bot->GetGroup();
+        if (!group)
+            continue;
+
+        auto cooldown = _resurrectCooldown.find(bot->GetGUID().GetCounter());
+        if (cooldown != _resurrectCooldown.end() && now < cooldown->second)
+            continue;
+
+        Player* target = nullptr;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == bot || member->IsAlive())
+                continue;
+            if (member->GetMap() != bot->GetMap())
+                continue;
+            if (bot->GetDistance(member) > 30.0f)
+                continue;
+            target = member;
+            break;
+        }
+        if (!target)
+            continue;
+
+        uint32 const spellId = FindResurrectionSpell(bot);
+        if (!spellId)
+            continue;
+
+        _resurrectCooldown[bot->GetGUID().GetCounter()] = now + BOT_RESURRECT_RETRY_MS;
+        bot->CastSpell(target, spellId, true);
+        LOG_INFO("module.coa-playerbots", "BotResurrect: '{}' cast {} on '{}'", bot->GetName(), spellId,
+                 target->GetName());
+        if (target->GetSession() && target->GetSession()->IsBot() && target->isResurrectRequested())
+        {
+            WorldPacket data(CMSG_RESURRECT_RESPONSE, 12);
+            data << target->GetGUID();
+            data << uint8(1);
+            target->GetSession()->HandleResurrectResponseOpcode(data);
+            LOG_INFO("module.coa-playerbots", "BotResurrect: '{}' resurrected '{}' via {}", bot->GetName(),
+                     target->GetName(), spellId);
+        }
+    }
+}
+
 void BotMgr::Update(uint32 diff)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::Manager);
@@ -3883,6 +3961,7 @@ void BotMgr::Update(uint32 diff)
         for (WorldSession* session : _botSessions)
             SyncCompanionGroupLevel(session->GetPlayer());
     }
+    UpdateCompanionResurrects(diff);
     ProcessKillEvents();
     {
         CoaBotPerf::Scope scope(CoaBotPerf::Metric::ManagerGear);
