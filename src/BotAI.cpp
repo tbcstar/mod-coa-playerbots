@@ -31,6 +31,7 @@
  */
 
 #include "BotAI.h"
+#include "pvp/PvpCheckPacer.h"
 #include "dungeon/DcNeverTargetRegistry.h"
 #include "dungeon/DungeonRoster.h"
 #include "dungeon/DungeonRuntime.h"
@@ -6032,10 +6033,17 @@ std::string DebugState(Player* bot)
 
 namespace
 {
+// One player scan per 500 ms per bot instead of one per AI tick (100/250 ms). Kept below the
+// TargetHoldMs default (3000 ms) so a held target is revalidated before the hold expires.
+constexpr uint32 BOT_PVP_CHECK_INTERVAL_MS = 500;
+
 struct WorldPvpState
 {
     ObjectGuid target;
     uint32 sinceMs = 0;
+    // One player scan per CoaBots.Pvp.CheckIntervalMs instead of one per AI tick; the interval is
+    // below TargetHoldMs (3000 ms default), so a held target stays valid between scans.
+    BotPvp::CheckPacer pacer;
 };
 
 std::unordered_map<ObjectGuid, WorldPvpState>& WorldPvpStates()
@@ -6044,7 +6052,7 @@ std::unordered_map<ObjectGuid, WorldPvpState>& WorldPvpStates()
     return states;
 }
 
-bool IsWorldPvpPlayerTarget(Player* bot, Player* other)
+bool IsWorldPvpPlayerTarget(Player* bot, Player* other, bool checkLos = true)
 {
     if (!other || other == bot || !other->IsAlive() || !other->IsInWorld())
         return false;
@@ -6054,7 +6062,8 @@ bool IsWorldPvpPlayerTarget(Player* bot, Player* other)
         return false;
     if (!bot->IsInMap(other) || !bot->InSamePhase(other))
         return false;
-    if (!bot->IsWithinLOSInMap(other))
+    // The selection pass may skip the ray and let the final winner pay it once.
+    if (checkLos && !bot->IsWithinLOSInMap(other))
         return false;
     return bot->IsValidAttackTarget(other);
 }
@@ -6069,10 +6078,15 @@ void TryEngageWorldPvpPlayer(Player* bot, uint32 /*diff*/)
     if (!bot->IsAlive() || !bot->IsPvP() || bot->InBattleground() || bot->InArena() || bot->IsInFlight())
         return;
 
-    float const radius = sConfigMgr->GetOption<float>("CoaBots.Pvp.SearchRadius", 40.0f);
-    uint32 const holdMs = sConfigMgr->GetOption<uint32>("CoaBots.Pvp.TargetHoldMs", 3000);
+    // The scan is deliberately slower than the AI tick; 500 ms is still well below the 3000 ms
+    // default target hold, so the chosen target is revalidated before it could lapse.
     uint32 const now = getMSTime();
     WorldPvpState& state = WorldPvpStates()[bot->GetGUID()];
+    if (!state.pacer.Due(now, BOT_PVP_CHECK_INTERVAL_MS))
+        return;
+
+    float const radius = sConfigMgr->GetOption<float>("CoaBots.Pvp.SearchRadius", 40.0f);
+    uint32 const holdMs = sConfigMgr->GetOption<uint32>("CoaBots.Pvp.TargetHoldMs", 3000);
 
     Player* best = nullptr;
 
@@ -6084,7 +6098,7 @@ void TryEngageWorldPvpPlayer(Player* bot, uint32 /*diff*/)
             if (!member || member == bot || !member->IsAlive())
                 continue;
             if (Unit* victim = member->GetVictim())
-                if (Player* pv = victim->ToPlayer(); pv && bot->GetDistance(pv) <= radius && IsWorldPvpPlayerTarget(bot, pv))
+                if (Player* pv = victim->ToPlayer(); pv && bot->GetDistance(pv) <= radius && IsWorldPvpPlayerTarget(bot, pv, false))
                     best = pv;
         }
     }
@@ -6098,7 +6112,7 @@ void TryEngageWorldPvpPlayer(Player* bot, uint32 /*diff*/)
         float bestScore = -99999.0f;
         for (Player* p : players)
         {
-            if (!IsWorldPvpPlayerTarget(bot, p))
+            if (!IsWorldPvpPlayerTarget(bot, p, false))
                 continue;
             float score = 1000.0f - bot->GetDistance(p);
             if (p->GetHealthPct() < 35.0f)
@@ -6119,8 +6133,16 @@ void TryEngageWorldPvpPlayer(Player* bot, uint32 /*diff*/)
 
     if (state.target && state.target != best->GetGUID() && now - state.sinceMs < holdMs)
         if (Player* kept = ObjectAccessor::FindPlayer(state.target))
-            if (IsWorldPvpPlayerTarget(bot, kept))
+            if (IsWorldPvpPlayerTarget(bot, kept, false))
                 best = kept;
+
+    // One full validation (including the line-of-sight ray) for the winner instead of one per
+    // candidate in the scan above. This is the only ray the scan pays.
+    if (!IsWorldPvpPlayerTarget(bot, best, true))
+    {
+        state.target.Clear();
+        return;
+    }
 
     if (state.target != best->GetGUID())
     {

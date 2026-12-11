@@ -6,6 +6,7 @@
 #include "BotMgr.h"
 #include "BotAddonChat.h"
 #include "BotProtectionPolicy.h"
+#include "BotProgression.h"
 #include "BotGear.h"
 #include <algorithm>
 #include <array>
@@ -2529,6 +2530,7 @@ void BotMgr::DespawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     _botSessions.erase(itr);
     _botSessionByLowGuid.erase(charLowGuid);
     _botOnlineSince.erase(charLowGuid);
+    _resurrectSpellCache.Erase(botGuid.GetRawValue());
     _aiWaitMs.erase(botGuid);
     CoaBotScheduling::Forget(botGuid);
     // Also drop it from the pending-teleport-ack queue if it's there -- otherwise
@@ -3920,7 +3922,9 @@ void BotMgr::UpdateCompanionResurrects(uint32 diff)
         if (!target)
             continue;
 
-        uint32 const spellId = FindResurrectionSpell(bot);
+        uint32 const spellId = _resurrectSpellCache.Resolve(
+            bot->GetGUID().GetRawValue(), BotProgression::SpellbookRevision(bot->GetGUID()),
+            [bot]() { return FindResurrectionSpell(bot); });
         if (!spellId)
             continue;
 

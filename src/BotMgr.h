@@ -18,6 +18,7 @@
 #include "SharedDefines.h"
 #include "BotAI.h"
 #include "BotFormations.h"
+#include "resurrect/ResurrectSpellCache.h"
 #include <functional>
 #include <mutex>
 #include <string>
@@ -599,6 +600,9 @@ private:
     std::unordered_map<ObjectGuid::LowType, uint8> _companionLevelBeforeGroup;
     void UpdateCompanionResurrects(uint32 diff);
     std::unordered_map<ObjectGuid::LowType, uint32> _resurrectCooldown;
+    // R1: the resurrect spell a bot last resolved, keyed by its spellbook revision, so a retry
+    // does not walk the whole spell map again. Erased when the bot is despawned.
+    BotResurrect::SpellCache _resurrectSpellCache;
     std::unordered_map<ObjectGuid::LowType, uint8> _persistedOwnLevel;
     std::unordered_set<ObjectGuid::LowType> _persistedOwnLevelLoaded;
     void SyncCompanionGroupLevel(Player* bot);
