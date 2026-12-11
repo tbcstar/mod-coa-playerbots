@@ -54,6 +54,14 @@ CoaBots.RandomSpawn.AutoLogin = 1
 CoaBots.RandomSpawn.BatchSize = 5
 CoaBots.RandomSpawn.BatchIntervalMs = 500
 
+# 建号与首次登录（含新手配装写入）的并发度。默认 1 = 严格串行：上一个角色的建号、
+# 登录、配装写库全部落盘后才开始下一个。并发建号/登录会在 character_inventory 的
+# (guid, bag, slot) 与 characters 的行锁上互相死锁（MySQL 默认 REPEATABLE-READ），
+# 表现为日志里的 [1213] Deadlock found 且该条写丢失。除非把 characters 库改成
+# READ-COMMITTED，否则不要调大。
+CoaBots.Spawn.CreateLoginConcurrency = 1
+
+
 # 随机机器人分配到的账号用户名前缀（按需自动创建，当前账号达到 CharactersPerAccount 时创建新账号）。
 # 永远不要使用账号 1（真人玩家自己的账号）或账号 2（如果是手工测试角色账号）--
 # 新账号始终在此前缀下全新创建。
@@ -172,6 +180,24 @@ CoaBots.SpecBalance.HealerTargetPct = 20
 # 也是 10v10/15v15 战场之外仍有队伍可用的平衡点。调高会牺牲 DPS 数量，调低会先卡坦奶。
 CoaBots.SpecBalance.MinTankCount = 10
 CoaBots.SpecBalance.MinHealerCount = 10
+
+# 角色名册（coa_bot_role 表）：重排命令把「每个机器人声明什么职责 + 用哪个专精」写进库，
+# 登录选专精时优先读它，读不到才回落到上面的 SpecBalance 权重逻辑。优先级高于 SpecBalance，
+# 但只在表里有该 guid 的行时才生效；删表即恢复旧行为。
+CoaBots.RoleRoster.Enable = 1
+
+# 按需切职能：真实玩家队伍缺坦/缺奶时，把一个不在战斗、恰好在同一队里的机器人切到缺的职责
+# （换专精 + 按需换装），并在 coa_bot_role 记下新职责，下次登录仍按新职责应用。只对真实玩家
+# 所在队伍触发（OnlyRealPlayerGroups=1）；玩家角色永远不会被选为切换目标。
+CoaBots.RoleSwitch.Enable = 1
+# 同一机器人两次自动切换之间的冷却（毫秒）。
+CoaBots.RoleSwitch.CooldownMs = 120000
+# 切换成功后是否顺带补装（走 BotGear 队列，按新职责重评）。
+CoaBots.RoleSwitch.GearRefit = 1
+# 只处理包含真实玩家的队伍；0 = 纯机器人队伍也允许自动补位。
+CoaBots.RoleSwitch.OnlyRealPlayerGroups = 1
+# 每轮检查最多自动切几个（防抖）。
+CoaBots.RoleSwitch.MaxPerCycle = 2
 
 # 治疗目标的血量降到多低（百分比）时，治疗机器人会打破阵型/停止跟随来施放治疗，
 # 即使没有其他事情发生（没有活跃的队伍战斗）。低于此值，治疗总会发生；高于此值，

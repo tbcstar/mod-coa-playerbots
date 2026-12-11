@@ -58,6 +58,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <random>
 #include <sstream>
 #include <thread>
@@ -1206,6 +1207,56 @@ uint32 g_pendingRandomBotCount = 0;
 uint32 g_pendingRandomBotRequested = 0;
 uint32 g_pendingRandomBotCreated = 0;
 uint32 g_pendingRandomBotThrottleMs = 0;
+
+// Creating a character and then logging it in writes `characters` and `character_inventory` rows
+// back to back. Several of those in flight at once deadlock each other under MySQL's default
+// REPEATABLE-READ isolation: `REPLACE INTO character_inventory` takes next-key locks on
+// (guid, bag, slot) while a concurrent `UPDATE characters` holds a row lock on the neighbouring
+// character id. Only the burst triggers it -- steady-state play never does -- so the fix is to
+// serialise the burst: a create/login may only start once the character database has finished
+// every statement the previous one queued. CoaBots.Spawn.CreateLoginConcurrency = 1 (default) is
+// strict serialisation; raising it lets that many create/login bursts overlap again.
+uint32 g_createLoginsInFlight = 0;
+std::time_t g_lastCreateLoginStart = 0;
+
+uint32 CreateLoginConcurrency()
+{
+    return std::max<uint32>(1, sConfigMgr->GetOption<uint32>("CoaBots.Spawn.CreateLoginConcurrency", 1));
+}
+
+bool CanStartCreateLogin()
+{
+    std::time_t const now = std::time(nullptr);
+    if (g_createLoginsInFlight && g_lastCreateLoginStart && now - g_lastCreateLoginStart > 120)
+    {
+        LOG_WARN("module.coa-playerbots",
+            "BotMgr: dropping the wait for {} create/login burst(s) after 120s so spawning can continue.",
+            g_createLoginsInFlight);
+        g_createLoginsInFlight = 0;
+    }
+
+    if (g_createLoginsInFlight >= CreateLoginConcurrency())
+        return false;
+
+    // Strict serialisation: the previous character's creation, first login and starter-gear writes
+    // must have been applied before the next one starts.
+    if (CreateLoginConcurrency() == 1 && CharacterDatabase.QueueSize() != 0)
+        return false;
+
+    return true;
+}
+
+void BeginCreateLogin()
+{
+    ++g_createLoginsInFlight;
+    g_lastCreateLoginStart = std::time(nullptr);
+}
+
+void SettleCreateLogin()
+{
+    if (g_createLoginsInFlight)
+        --g_createLoginsInFlight;
+}
 }
 
 bool PrepareNameForLogin(uint32 guid, uint32 accountId)
@@ -1323,8 +1374,12 @@ void ProcessPendingRandomBotSpawns(uint32 diff)
         return;
     }
 
+    uint32 started = 0;
     for (uint32 i = 0; i < thisBatch; ++i)
     {
+        if (!CanStartCreateLogin())
+            break;
+
         // A single failed race pick (e.g. no template of that specific race's faction exists
         // yet) isn't a broken setup -- retry this one slot with freshly rolled races a few times
         // before counting it as a real failure, rather than either wasting the slot or aborting
@@ -1350,15 +1405,31 @@ void ProcessPendingRandomBotSpawns(uint32 diff)
         }
 
         ++g_pendingRandomBotCreated;
+        ++started;
+        BeginCreateLogin();
         if (autoLogin)
             // CloneCharacter never copies character_inventory/item_instance (cloning item guids
             // across characters would be its own can of worms -- see CloneCharacter's comment),
             // so a cloned bot starts with zero gear regardless of its template's own equipment.
             // Same fix as spawnleveled: hand it real level-appropriate gear via ApplyFreshBotSetup
             // instead of leaving it naked. Every spawnrandom bot is level 80 (see CreateBotClone).
-            sBotMgr->SpawnBot(newGuid, nullptr, [](Player* bot) { ApplyFreshBotSetup(bot, 80); });
+            sBotMgr->SpawnBot(newGuid, nullptr, [](Player* bot)
+            {
+                ApplyFreshBotSetup(bot, 80);
+                SettleCreateLogin();
+            });
+        else
+            // Creation alone still writes `characters`; let the gate see this one finished.
+            SettleCreateLogin();
     }
-    g_pendingRandomBotCount -= thisBatch;
+
+    if (!started)
+    {
+        g_pendingRandomBotThrottleMs = 0;
+        return;
+    }
+
+    g_pendingRandomBotCount -= started;
 
     if (!g_pendingRandomBotCount)
     {
@@ -2376,8 +2447,14 @@ void ProcessPendingLeveledBotSpawns(uint32 diff)
         g_pendingLeveledBotCount = g_pendingLeveledBotCreated = g_pendingLeveledBotRequested = 0;
         return;
     }
+    uint32 started = 0;
     for (uint32 i = 0; i < thisBatch; ++i)
     {
+        // Serialised create/login burst -- see CanStartCreateLogin. Whatever does not fit into this
+        // tick stays queued and is picked up on the next one instead of piling up concurrent writes.
+        if (!CanStartCreateLogin())
+            break;
+
         uint8 level = RollWeightedLevel(serverMaxLevel);
         ObjectGuid::LowType newGuid = 0;
         constexpr uint32 MAX_RACE_ATTEMPTS = 10;
@@ -2401,9 +2478,24 @@ void ProcessPendingLeveledBotSpawns(uint32 diff)
         }
 
         ++g_pendingLeveledBotCreated;
-        sBotMgr->SpawnBot(newGuid, nullptr, [level](Player* bot) { ApplyFreshBotSetup(bot, level); });
+        ++started;
+        BeginCreateLogin();
+        sBotMgr->SpawnBot(newGuid, nullptr, [level](Player* bot)
+        {
+            ApplyFreshBotSetup(bot, level);
+            SettleCreateLogin();
+        });
     }
-    g_pendingLeveledBotCount -= thisBatch;
+
+    if (!started)
+    {
+        // Blocked by the serialisation gate, not by a broken setup: retry next tick, not next
+        // full interval, so the queue still drains at a decent rate.
+        g_pendingLeveledBotThrottleMs = 0;
+        return;
+    }
+
+    g_pendingLeveledBotCount -= started;
 
     if (!g_pendingLeveledBotCount)
     {
