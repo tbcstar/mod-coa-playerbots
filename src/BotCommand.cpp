@@ -162,8 +162,26 @@ public:
         return true;
     }
 
+    // On-demand population: manual raise/create commands are only a debug escape hatch. A
+    // deployment may forbid them entirely (CoaBots.Lazy.AllowManualSpawn = 0) so that companions
+    // only ever appear from a real player's LFG/BG wait, never from an operator shortcut.
+    static bool RejectManualSpawnInOnDemand(ChatHandler* handler, char const* command)
+    {
+        if (!sBotMgr->LazyOnDemandMode())
+            return false;
+        if (sConfigMgr->GetOption<bool>("CoaBots.Lazy.AllowManualSpawn", true))
+            return false;
+
+        LOG_INFO("module.coa-playerbots.lazy", "BotLazy: refusing '.botcmd {}' in on-demand mode (CoaBots.Lazy.AllowManualSpawn = 0).", command);
+        if (handler)
+            handler->SendSysMessage("BotMgr: companions are raised on demand here; manual spawning is disabled (CoaBots.Lazy.AllowManualSpawn = 0).");
+        return true;
+    }
+
     static bool HandleBotSpawnCommand(ChatHandler* handler, ObjectGuid::LowType charLowGuid)
     {
+        if (RejectManualSpawnInOnDemand(handler, "spawnbot"))
+            return true;
         sBotMgr->SpawnBot(charLowGuid, handler);
         return true;
     }
@@ -190,6 +208,8 @@ public:
                 handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
             return true;
         }
+        if (RejectManualSpawnInOnDemand(handler, "spawnrandom"))
+            return true;
         BotSpawn::SpawnRandomBots(count.value_or(0), handler);
         return true;
     }
@@ -204,6 +224,8 @@ public:
                 handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
             return true;
         }
+        if (RejectManualSpawnInOnDemand(handler, "spawnleveled"))
+            return true;
         BotSpawn::SpawnLeveledBots(count, handler);
         return true;
     }
@@ -219,6 +241,8 @@ public:
                 handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
             return true;
         }
+        if (RejectManualSpawnInOnDemand(handler, "spawnfleet"))
+            return true;
         BotSpawn::SpawnClassFleet(race, level, handler);
         return true;
     }
@@ -231,6 +255,8 @@ public:
                 handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
             return true;
         }
+        if (RejectManualSpawnInOnDemand(handler, "spawncustom"))
+            return true;
         BotSpawn::SpawnCustomBots(count, level, classId.value_or(0), specId.value_or(0), archetypeId.value_or(""), handler);
         return true;
     }

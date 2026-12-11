@@ -21,6 +21,10 @@
 #include "engine/SpecStrategyRegistry.h"
 #include "engine/ActionEvaluator.h"
 #include "BotSpawnRandom.h"
+#include "BotBattlegroundFill.h"
+#include "Battleground.h"
+#include "BattlegroundMgr.h"
+#include "LFGMgr.h"
 #include "BotTalentBuilds.h"
 #include "engine/BotRuleset.h"
 #include "engine/SpellResolver.h"
@@ -3971,6 +3975,7 @@ void BotMgr::Update(uint32 diff)
             SyncCompanionGroupLevel(session->GetPlayer());
     }
     UpdateCompanionResurrects(diff);
+    LazyUpdate(diff);
     ProcessKillEvents();
     {
         CoaBotPerf::Scope scope(CoaBotPerf::Metric::ManagerGear);
@@ -4583,4 +4588,147 @@ public:
 void AddSC_coa_bot_leaderless_group_script()
 {
     new coa_bot_leaderless_group_script();
+}
+
+// ---------------------------------------------------------------------------------------------
+// On-demand ("lazy") population. When CoaBots.Adaptive.TargetOnline is 0 and CoaBots.Lazy.Enable
+// is on, no companion is raised at startup: a batch is only pulled once a real player has waited
+// CoaBots.Lazy.BgWaitSeconds in a battleground queue, and companions that nobody is using are
+// recycled after CoaBots.Lazy.IdleSeconds. LFG waits use BotLfgFill's own scheduler, which reads
+// CoaBots.Lazy.LfgWaitSeconds instead of CoaBots.LfgFill.PlayerQueue.WaitMs in this mode.
+// ---------------------------------------------------------------------------------------------
+
+bool BotMgr::LazyOnDemandMode()
+{
+    return sConfigMgr->GetOption<bool>("CoaBots.Lazy.Enable", true) &&
+        sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.TargetOnline", 0) == 0;
+}
+
+void BotMgr::NotifyLazyWait(Player* player, char const* reason)
+{
+    if (!player || !player->GetSession() || player->GetSession()->IsBot())
+        return;
+    if (!sConfigMgr->GetOption<bool>("CoaBots.Lazy.NotifyPlayerOnWait", true))
+        return;
+
+    std::string const text = sConfigMgr->GetOption<std::string>("CoaBots.Lazy.NotifyText", "正在为你调配队友，约 3 分钟。");
+    if (text.empty())
+        return;
+
+    player->SendSystemMessage(text);
+    LOG_INFO("module.coa-playerbots.lazy", "BotLazy: told player '{}' we are raising companions ({}).", player->GetName(), reason);
+}
+
+void BotMgr::RecordLazyBattlegroundJoin(Player* player, uint32 bgQueueTypeId, uint32 bgTypeId, uint32 bracketId)
+{
+    if (!player || !LazyOnDemandMode())
+        return;
+
+    ObjectGuid::LowType const low = player->GetGUID().GetCounter();
+    for (LazyBattlegroundWait const& watch : _lazyBgWatchers)
+        if (watch.guid == low && watch.bgQueueTypeId == bgQueueTypeId)
+            return; // already watching this player in this queue
+
+    _lazyBgWatchers.push_back({ low, bgQueueTypeId, bgTypeId, bracketId, 0, false });
+    LOG_INFO("module.coa-playerbots.lazy",
+        "BotLazy: player '{}' queued for battleground type {} (queue {}, bracket {}); companions raised after {}s if still waiting.",
+        player->GetName(), bgTypeId, bgQueueTypeId, bracketId, sConfigMgr->GetOption<uint32>("CoaBots.Lazy.BgWaitSeconds", 60));
+}
+
+void BotMgr::LazyUpdate(uint32 diff)
+{
+    if (!LazyOnDemandMode())
+    {
+        if (!_lazyBgWatchers.empty() || _lazyWait.Size())
+        {
+            _lazyBgWatchers.clear();
+            _lazyWait.ClearAll();
+            _lazyGate.Clear();
+        }
+        return;
+    }
+
+    // One poll per second is enough: thresholds are seconds-scale and this keeps the sweep cheap
+    // with a full population online.
+    _lazyTickTimer += diff;
+    constexpr uint32 POLL_MS = 1000;
+    if (_lazyTickTimer < POLL_MS)
+        return;
+    uint32 const elapsed = _lazyTickTimer;
+    _lazyTickTimer = 0;
+
+    uint32 const bgWaitMs = sConfigMgr->GetOption<uint32>("CoaBots.Lazy.BgWaitSeconds", 60) * 1000;
+    uint32 const retryMs = sConfigMgr->GetOption<uint32>("CoaBots.Lazy.RetrySeconds", 30) * 1000;
+    uint32 const idleMs = sConfigMgr->GetOption<uint32>("CoaBots.Lazy.IdleSeconds", 600) * 1000;
+    uint32 const hardCap = sConfigMgr->GetOption<uint32>("CoaBots.Lazy.MaxOnlineHardCap", 100);
+
+    std::vector<Player*> online = GetOnlineBots();
+    online.erase(std::remove(online.begin(), online.end(), nullptr), online.end());
+    bool const atHardCap = hardCap != 0 && online.size() >= hardCap;
+
+    // 1. Battleground: after BgWaitSeconds of real waiting, raise companions for that exact
+    //    bracket. The fill reuses idle online bots first and creates new ones only when the pool
+    //    is empty; the hard cap is checked before every pull.
+    for (auto it = _lazyBgWatchers.begin(); it != _lazyBgWatchers.end();)
+    {
+        ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(it->guid);
+        Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+        if (!player || !player->InBattlegroundQueueForBattlegroundQueueType((BattlegroundQueueTypeId)it->bgQueueTypeId))
+        {
+            it = _lazyBgWatchers.erase(it);
+            continue;
+        }
+
+        it->waitedMs += elapsed;
+        if (it->waitedMs >= bgWaitMs && it->waitedMs >= it->nextRetryMs)
+        {
+            uint32 const perDemand = sConfigMgr->GetOption<uint32>("CoaBots.Lazy.MaxBotsPerDemand", 25);
+            uint32 const pull = BotLazy::PullCount(perDemand, (uint32)online.size(), perDemand, hardCap);
+            if (pull == 0)
+            {
+                LOG_INFO("module.coa-playerbots.lazy",
+                    "BotLazy: player '{}' waited {}s for battleground type {}, but the companion hard cap is reached ({} online, cap {}); retrying in {}s.",
+                    player->GetName(), it->waitedMs / 1000, it->bgTypeId, online.size(), hardCap, retryMs / 1000);
+            }
+            else
+            {
+                LOG_INFO("module.coa-playerbots.lazy",
+                    "BotLazy: player '{}' waited {}s for battleground type {} (bracket {}); raising companions for the queue now ({} online, cap {}).",
+                    player->GetName(), it->waitedMs / 1000, it->bgTypeId, it->bracketId, online.size(), hardCap);
+                BotBGFill::FillBattlegroundQueueForBracket((BattlegroundQueueTypeId)it->bgQueueTypeId,
+                    (BattlegroundTypeId)it->bgTypeId, (BattlegroundBracketId)it->bracketId, pull);
+                online = GetOnlineBots();
+                online.erase(std::remove(online.begin(), online.end(), nullptr), online.end());
+            }
+            // The player is still queued: keep watching and allow the next attempt only after the
+            // retry interval. This is the "pool was busy/empty" boundary: the wait does not end,
+            // it degrades to a bounded retry loop instead of a single missed pull.
+            it->nextRetryMs = it->waitedMs + retryMs;
+        }
+
+        ++it;
+    }
+
+    // 2. Recycle companions nobody is using: no group, not fighting, not in an instance or a
+    //    battleground, and past IdleSeconds of online time. DespawnBot is the normal logout path
+    //    (saves the character, keeps the account registered, so the next demand can raise it again).
+    time_t const now = time(nullptr);
+    for (Player* bot : online)
+    {
+        if (!bot || IsProtectedBot(bot) || bot->IsInCombat() || bot->GetGroup())
+            continue;
+        if (bot->InBattleground() || (bot->GetMap() && bot->GetMap()->IsDungeon()))
+            continue;
+
+        auto const sinceIt = _botOnlineSince.find(bot->GetGUID().GetCounter());
+        if (sinceIt == _botOnlineSince.end() || now < sinceIt->second)
+            continue;
+        if ((uint64)(now - sinceIt->second) * 1000 < idleMs)
+            continue;
+
+        LOG_INFO("module.coa-playerbots.lazy",
+            "BotLazy: recycling idle companion '{}' (guid {}) after {}s online.",
+            bot->GetName(), bot->GetGUID().GetCounter(), uint32(now - sinceIt->second));
+        DespawnBot(bot->GetGUID().GetCounter(), nullptr);
+    }
 }

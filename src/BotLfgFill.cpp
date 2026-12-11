@@ -66,6 +66,7 @@ struct PendingPlayerFill
     uint8 roles;
     lfg::LfgDungeonSet dungeons;
     uint32 ageMs = 0;
+    uint32 nextAttemptMs = 0;
 };
 std::vector<PendingPlayerFill> pendingPlayerFills;
 
@@ -295,7 +296,11 @@ void ProcessPendingLogins(uint32 diff)
 // character is ever queued, controlled or modified here, and nothing is created on this path (PB-001).
 void ProcessPlayerFills(uint32 diff)
 {
-    uint32 const waitMs = sConfigMgr->GetOption<uint32>("CoaBots.LfgFill.PlayerQueue.WaitMs", 15000);
+    // On-demand population: companions are only considered after the longer Lazy.LfgWaitSeconds
+    // instead of the normal short top-up window -- see CoaBots.Lazy.* in the conf.
+    uint32 waitMs = sConfigMgr->GetOption<uint32>("CoaBots.LfgFill.PlayerQueue.WaitMs", 15000);
+    if (sBotMgr->LazyOnDemandMode())
+        waitMs = sConfigMgr->GetOption<uint32>("CoaBots.Lazy.LfgWaitSeconds", 180) * 1000;
 
     for (auto it = pendingPlayerFills.begin(); it != pendingPlayerFills.end();)
     {
@@ -312,7 +317,7 @@ void ProcessPlayerFills(uint32 diff)
             continue;
         }
 
-        if (it->ageMs < waitMs)
+        if (it->ageMs < waitMs || it->ageMs < it->nextAttemptMs)
         {
             ++it;
             continue;
@@ -373,6 +378,19 @@ void ProcessPlayerFills(uint32 diff)
             FillRole(lfg::PLAYER_ROLE_HEALER, team, dungeonsCopy, initiator, attemptedThisPass, opId);
         for (uint32 i = 0; i < plan.dpsBotsNeeded; ++i)
             FillRole(lfg::PLAYER_ROLE_DAMAGE, team, dungeonsCopy, initiator, attemptedThisPass, opId);
+
+        if (attemptedThisPass.empty())
+        {
+            // The pool was empty or every candidate was busy: keep the player queued and retry
+            // after the backoff instead of silently dropping the request after a single miss.
+            uint32 const retryMs = sConfigMgr->GetOption<uint32>("CoaBots.Lazy.RetrySeconds", 30) * 1000;
+            it->nextAttemptMs = it->ageMs + retryMs;
+            LOG_INFO("module.coa-playerbots.lfgfill",
+                "BotLfgFill: no companion was available for '{}' after {}ms; retrying in {}s.",
+                player->GetName(), it->ageMs, retryMs / 1000);
+            ++it;
+            continue;
+        }
 
         it = pendingPlayerFills.erase(it);
     }
@@ -622,6 +640,11 @@ public:
                 "BotLfgFill: player '{}' queued (role {}, {} dungeon(s)); companion top-up scheduled after {}ms "
                 "if no natural match forms.", player->GetName(), uint32(roles), dungeons.size(),
                 sConfigMgr->GetOption<uint32>("CoaBots.LfgFill.PlayerQueue.WaitMs", 15000));
+
+            // On-demand deployment: tell the player once, right when they queue, that companions
+            // are coming after the lazy wait (see CoaBots.Lazy.NotifyText / NotifyWaitSeconds).
+            if (sBotMgr->LazyOnDemandMode())
+                sBotMgr->NotifyLazyWait(player, "lfg");
         }
         return true;
 

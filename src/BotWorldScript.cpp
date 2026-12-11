@@ -100,7 +100,16 @@ public:
         // Single startup entry point (CoaBots.AutoLoginOnStartup): an empty registry is seeded
         // first through the gradual spawnrandom queue, then every registered bot character is
         // queued for auto-login. See BotMgr::StartupAutoLogin.
-        if (sConfigMgr->GetOption<bool>("CoaBots.AutoLoginOnStartup", false))
+        // On-demand mode (CoaBots.Adaptive.TargetOnline = 0) raises nothing here: companions only
+        // log in after a real player waits in LFG/BG, then idle ones are recycled again.
+        if (sBotMgr->LazyOnDemandMode())
+        {
+            LOG_INFO("module.coa-playerbots.lazy",
+                "BotLazy: on-demand population -- no companions are raised at startup (LFG wait {}s, battleground wait {}s).",
+                sConfigMgr->GetOption<uint32>("CoaBots.Lazy.LfgWaitSeconds", 180),
+                sConfigMgr->GetOption<uint32>("CoaBots.Lazy.BgWaitSeconds", 60));
+        }
+        else if (sConfigMgr->GetOption<bool>("CoaBots.AutoLoginOnStartup", false))
             sBotMgr->StartupAutoLogin();
     }
 };

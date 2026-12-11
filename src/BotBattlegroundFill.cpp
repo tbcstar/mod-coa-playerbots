@@ -279,7 +279,7 @@ void QueueBotForSide(TeamId team, BattlegroundTypeId bgTypeId, BattlegroundQueue
 }
 
 void TopOffQueue(BattlegroundTypeId bgTypeId, BattlegroundQueueTypeId bgQueueTypeId, Battleground* bgTemplate,
-    PvPDifficultyEntry const* bracketEntry)
+    PvPDifficultyEntry const* bracketEntry, uint32 maxNewBots = 0)
 {
     uint32 target = sConfigMgr->GetOption<uint32>("CoaBots.BGFill.TargetPlayersPerTeam", 0);
     if (!target)
@@ -295,9 +295,12 @@ void TopOffQueue(BattlegroundTypeId bgTypeId, BattlegroundQueueTypeId bgQueueTyp
     uint32 allianceNeeded = allianceCount < target ? target - allianceCount : 0;
     uint32 hordeNeeded = hordeCount < target ? target - hordeCount : 0;
 
-    for (uint32 i = 0; i < allianceNeeded; ++i)
+    // An on-demand pull is bounded: never queue more bots than the caller allowed.
+    uint32 budget = maxNewBots ? maxNewBots : allianceNeeded + hordeNeeded;
+
+    for (uint32 i = 0; i < allianceNeeded && budget > 0; ++i, --budget)
         QueueBotForSide(TEAM_ALLIANCE, bgTypeId, bgQueueTypeId, bracketEntry);
-    for (uint32 i = 0; i < hordeNeeded; ++i)
+    for (uint32 i = 0; i < hordeNeeded && budget > 0; ++i, --budget)
         QueueBotForSide(TEAM_HORDE, bgTypeId, bgQueueTypeId, bracketEntry);
 }
 
@@ -449,11 +452,20 @@ public:
                 }
             }
 
+            if (BotMgr::LazyOnDemandMode())
+            {
+                // On-demand deployment: do not fill the queue the instant a player queues. Record
+                // the wait and tell the player; BotMgr::LazyUpdate raises companions once
+                // CoaBots.Lazy.BgWaitSeconds has elapsed and the player is still waiting here.
+                sBotMgr->RecordLazyBattlegroundJoin(player, bgQueueTypeId, bgTypeId, bracketEntry->GetBracketId());
+                sBotMgr->NotifyLazyWait(player, "battleground");
+                continue;
+            }
+
             TopOffQueue(bgTypeId, bgQueueTypeId, bgTemplate, bracketEntry);
         }
     }
 };
-
 class coa_bg_fill_worldscript : public WorldScript
 {
 public:
@@ -576,5 +588,31 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
         handler->PSendSysMessage("BotMgr: bot '{}' (team {}) joined the queue for battleground type {}.",
             bot->GetName(), uint32(bot->GetTeamId()), bgTypeId_);
     return true;
+}
+
+void FillBattlegroundQueueForBracket(uint32 bgQueueTypeId, uint32 bgTypeId, uint32 bracketId, uint32 maxNewBots)
+{
+    if (!sBotMgr->BotsEnabled() || !sConfigMgr->GetOption<bool>("CoaBots.BGFill.Enable", true))
+        return;
+    if (!sBotMgr->LazyOnDemandMode())
+        return; // resident population is filled by the join hook itself
+
+    BattlegroundQueueTypeId const queueTypeId = (BattlegroundQueueTypeId)bgQueueTypeId;
+    BattlegroundTypeId const typeId = (BattlegroundTypeId)bgTypeId;
+    if (BattlegroundMgr::BGArenaType(queueTypeId) != 0)
+        return; // arenas stay out of scope, same as the join hook
+
+    Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(typeId);
+    if (!bgTemplate)
+        return;
+
+    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketById(bgTemplate->GetMapId(), (BattlegroundBracketId)bracketId);
+    if (!bracketEntry)
+        return;
+
+    LOG_INFO("module.coa-playerbots.bgfill",
+        "BotBGFill: on-demand fill for battleground type {} (queue {}, bracket {}) started.",
+        bgTypeId, bgQueueTypeId, bracketId);
+    TopOffQueue(typeId, queueTypeId, bgTemplate, bracketEntry, maxNewBots);
 }
 }

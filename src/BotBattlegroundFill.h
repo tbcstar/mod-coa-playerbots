@@ -28,6 +28,12 @@ namespace BotBGFill
 // the auto-fill hook, the same as a real player queuing would. Returns false (handler already
 // told why) on any of the same real eligibility checks the opcode handler itself makes.
 bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId, ChatHandler* handler);
+
+// On-demand population: tops both factions' queues for one exact bracket up to the template's own
+// max-per-team, using the same bot sourcing as the join hook (idle online bots first, then newly
+// created ones). BotMgr::LazyUpdate calls this once a real player has waited the configured time;
+// maxNewBots bounds how many bots this single pull may queue (0 = no extra bound).
+void FillBattlegroundQueueForBracket(uint32 bgQueueTypeId, uint32 bgTypeId, uint32 bracketId, uint32 maxNewBots = 0);
 }
 
 #endif // COA_PLAYERBOTS_BOT_BATTLEGROUND_FILL_H

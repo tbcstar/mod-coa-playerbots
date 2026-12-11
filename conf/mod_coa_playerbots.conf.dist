@@ -104,6 +104,24 @@ CoaBots.Adaptive.CooldownMs = 0
 # 刚上线不足这么久（毫秒）的机器人不参与下线；0 = 不限制。
 CoaBots.Adaptive.LogoutMinOnlineMs = 120000
 
+# 按需上线（懒加载）：把“常驻人口”换成“玩家真要用了才上线”。CoaBots.Adaptive.TargetOnline = 0
+# 且本项开启时，启动不拉起任何机器人；真实玩家在 LFG 排队满 LfgWaitSeconds 秒、或战场排队满
+# BgWaitSeconds 秒后，才按 MaxBotsPerDemand 拉一批（沿用 AutoLogin 的批次节奏与注册表守卫）；
+# 长时间没人用（IdleSeconds，且不在组队/战斗/副本/战场）的机器人走正常登出回收。
+# 想恢复旧的常驻人口：把 CoaBots.Adaptive.TargetOnline 设成目标数（例如 50）即可，本组键随之失效。
+CoaBots.Lazy.Enable = 1
+CoaBots.Lazy.LfgWaitSeconds = 180
+CoaBots.Lazy.BgWaitSeconds = 60
+CoaBots.Lazy.IdleSeconds = 600
+# When the pool is still busy at the wait deadline, the request is retried every this many
+# seconds (bounded loop) instead of being dropped after a single miss.
+CoaBots.Lazy.RetrySeconds = 30
+CoaBots.Lazy.MaxBotsPerDemand = 25
+CoaBots.Lazy.MaxOnlineHardCap = 100
+CoaBots.Lazy.AllowManualSpawn = 1
+CoaBots.Lazy.NotifyPlayerOnWait = 1
+CoaBots.Lazy.NotifyText = "正在为你调配队友，约 3 分钟"
+
 # 类人的单人行为：机器人拥有持久的配置文件，并保持一个意图，而不是在每个空闲 tick 
 # 重试固定的任务/采集/钓鱼/打怪序列。值为毫秒。
 CoaBots.Profile.IntentMinMs = 900000

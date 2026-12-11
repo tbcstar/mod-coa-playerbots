@@ -18,6 +18,7 @@
 #include "SharedDefines.h"
 #include "BotAI.h"
 #include "BotFormations.h"
+#include "lazy/LazyDemand.h"
 #include "resurrect/ResurrectSpellCache.h"
 #include <functional>
 #include <mutex>
@@ -593,6 +594,34 @@ private:
     uint32 _adaptiveLoggedLow = 0;
     uint32 _adaptiveLoggedHigh = 0;
     void AdaptiveUpdate(uint32 diff);
+
+    // On-demand population (CoaBots.Lazy.*): when CoaBots.Adaptive.TargetOnline is 0 and
+    // CoaBots.Lazy.Enable is on, no companions are raised at startup. A companion batch is only
+    // raised after a real player has waited CoaBots.Lazy.BgWaitSeconds in a battleground queue
+    // (LFG waits are served by BotLfgFill's own scheduler using CoaBots.Lazy.LfgWaitSeconds), and
+    // companions nobody is using are recycled after CoaBots.Lazy.IdleSeconds. Pure waiting/
+    // deduplication policy lives in lazy/LazyDemand.h so it is unit-tested.
+public:
+    static bool LazyOnDemandMode();
+    void LazyUpdate(uint32 diff);
+    void RecordLazyBattlegroundJoin(Player* player, uint32 bgQueueTypeId, uint32 bgTypeId, uint32 bracketId);
+    void NotifyLazyWait(Player* player, char const* reason);
+
+private:
+    struct LazyBattlegroundWait
+    {
+        ObjectGuid::LowType guid = 0;
+        uint32 bgQueueTypeId = 0;
+        uint32 bgTypeId = 0;
+        uint32 bracketId = 0;
+        uint32 waitedMs = 0;
+        uint32 nextRetryMs = 0;
+    };
+
+    std::vector<LazyBattlegroundWait> _lazyBgWatchers;
+    BotLazy::WaitLedger _lazyWait;
+    BotLazy::DemandGate _lazyGate;
+    uint32 _lazyTickTimer = 0;
 
     // Q1 (#1): a companion invited into a real player's group fights at that player's level,
     // not at its own. Synced on the 2 s maintenance sweep and restored once the group has no
