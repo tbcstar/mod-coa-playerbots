@@ -33,6 +33,7 @@ namespace CoaBotScheduling
             uint64 lastRun = 0, nextProximity = 0;
             uint32 map = 0, instance = 0, phase = 0;
             bool combat = false, groupCombat = false, alive = false, maintenance = true, forced = false, protectedGroup = false;
+            uint8 tier = 2; // 0 = a real player within NearRangeYd, 1 = within MidRangeYd, 2 = farther / nobody
             uint64 commandAt = 0;
             Group const* group = nullptr;
         };
@@ -48,6 +49,7 @@ namespace CoaBotScheduling
         uint64 lastIndex = 0;
         uint32 combatInterval = 100, idleInterval = 200, soloInterval = 500;
         uint32 farIdleInterval = 0;
+        uint32 nearRangeYd = 30, midRangeYd = 80;
         bool damageWake = true;
 
         uint64 Now()
@@ -77,10 +79,15 @@ namespace CoaBotScheduling
 
         void Classify(Player* bot, Record& record, uint64 now)
         {
+            float nearestSq = 1.0e18f;
             auto const [enter, leave] = observers.Query(bot->GetMapId(), bot->GetInstanceId(), bot->GetPhaseMask(),
-                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-            bool wasNear = record.proximity.nearby;
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), &nearestSq);
+            float const nearSq = float(nearRangeYd) * float(nearRangeYd);
+            float const midSq = float(midRangeYd) * float(midRangeYd);
+            uint8 const tier = nearestSq <= nearSq ? 0 : nearestSq <= midSq ? 1 : 2;
+            bool const wasNear = record.proximity.nearby;
             record.proximity.Update(now, enter, leave);
+            record.tier = tier;
             record.protectedGroup = bot->GetGroup() && humanGroups.count(bot->GetGroup());
             if (Group* group = bot->GetGroup(); group && !record.protectedGroup)
                 for (GroupReference const* member = group->GetFirstMember(); member; member = member->next())
@@ -110,6 +117,8 @@ namespace CoaBotScheduling
         idleInterval = std::clamp(sConfigMgr->GetOption<uint32>("CoaBots.Scheduling.IdleIntervalMs", 200), 100u, 500u);
         farIdleInterval = sConfigMgr->GetOption<uint32>("CoaBots.Scheduling.FarIdleIntervalMs", 0);
         if (farIdleInterval) farIdleInterval = std::clamp(farIdleInterval, 500u, 2000u);
+        nearRangeYd = std::clamp(sConfigMgr->GetOption<uint32>("CoaBots.Scheduling.NearRangeYd", 30), 10u, 250u);
+        midRangeYd = std::clamp(sConfigMgr->GetOption<uint32>("CoaBots.Scheduling.MidRangeYd", 80), nearRangeYd + 10u, 300u);
         damageWake = sConfigMgr->GetOption<bool>("CoaBots.Scheduling.DamageWake", true);
         Clear();
     }
@@ -274,11 +283,18 @@ namespace CoaBotScheduling
             record.forced = false;
             if (!update.background) CancelWork(bot->GetGUID());
             dispatch(bot, elapsed);
-            uint32 interval = !bot->IsAlive() || bot->IsInCombat() || record.groupCombat || bot->InBattleground() || record.protectedGroup || record.recentDamage ||
+            bool const combatish = !bot->IsAlive() || bot->IsInCombat() || record.groupCombat || bot->InBattleground() || record.protectedGroup || record.recentDamage ||
                 (bot->GetGroup() && BotAI::GetRole(bot->GetGUID()) == BotRole::Healer) ||
-                (bot->GetMap() && bot->GetMap()->IsDungeon()) ? combatInterval : bot->GetGroup() ? idleInterval : soloInterval;
-            if (farIdleInterval && Far(bot) && !bot->GetGroup() && !record.groupCombat)
-                interval = farIdleInterval;
+                (bot->GetMap() && bot->GetMap()->IsDungeon());
+            uint32 interval = combatish ? combatInterval : bot->GetGroup() ? idleInterval : soloInterval;
+            if (farIdleInterval && adaptive && !bot->GetGroup() && !record.groupCombat)
+            {
+                // Distance tiers. They only exist when the far tier is configured: with FarIdleIntervalMs = 0
+                // this block is skipped and the scheduling is exactly the pre-tier behaviour.
+                if (adaptive && record.tier == 0) interval = idleInterval;
+                else if (adaptive && record.tier == 1) interval = soloInterval;
+                else if (Far(bot)) interval = farIdleInterval;
+            }
             auto next = NextDeadline(now, interval, due->guid);
             deadlines.Schedule(due->guid, next);
             DeferWorkUntil(bot->GetGUID(), next);

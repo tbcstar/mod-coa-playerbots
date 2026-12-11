@@ -20,11 +20,15 @@ namespace CoaBotScheduling
             _cells[{map, instance, Cell(x), Cell(y)}].push_back({phase, x, y, z});
         }
 
+        // nearestSq, when given, receives the squared distance to the closest observer seen while scanning
+        // the neighbourhood (observers farther than the 350 yd leave radius are not scanned). Callers that
+        // only need nearby/leave pass nothing and keep the historical behaviour.
         std::pair<bool, bool> Query(std::uint32_t map, std::uint32_t instance, std::uint32_t phase,
-            float x, float y, float z) const
+            float x, float y, float z, float* nearestSq = nullptr) const
         {
             bool leave = false;
-            if (_cells.empty()) return {false, false};
+            float nearest = nearestSq ? *nearestSq : 0.0f;
+            if (_cells.empty()) { if (nearestSq) *nearestSq = nearest; return {false, false}; }
             auto cx = Cell(x), cy = Cell(y);
             for (auto ix = cx - 1; ix <= cx + 1; ++ix)
                 for (auto iy = cy - 1; iy <= cy + 1; ++iy)
@@ -36,10 +40,12 @@ namespace CoaBotScheduling
                         if (!(phase & observer.phase)) continue;
                         float dx = observer.x - x, dy = observer.y - y, dz = observer.z - z;
                         float distance = dx * dx + dy * dy + dz * dz;
-                        if (distance <= 250.0f * 250.0f) return {true, true};
+                        if (nearestSq && distance < nearest) nearest = distance;
+                        if (distance <= 250.0f * 250.0f) { if (nearestSq) *nearestSq = nearest; return {true, true}; }
                         leave |= distance <= 350.0f * 350.0f;
                     }
                 }
+            if (nearestSq) *nearestSq = nearest;
             return {false, leave};
         }
 

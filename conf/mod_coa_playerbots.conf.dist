@@ -731,7 +731,14 @@ CoaBots.Scheduling.Enable = 1
 CoaBots.Scheduling.Adaptive = 1
 CoaBots.Scheduling.IdleIntervalMs = 200
 CoaBots.Scheduling.SoloIntervalMs = 500
-CoaBots.Scheduling.FarIdleIntervalMs = 0
+# Distance tiers for idle bots. They only exist when FarIdleIntervalMs is non-zero: with 0 the scheduling
+# is exactly the historical behaviour (one idle interval, plus the far tier if it was already set).
+#   nearest real player within NearRangeYd  -> IdleIntervalMs
+#   within MidRangeYd                        -> SoloIntervalMs
+#   farther / no player in the same map      -> FarIdleIntervalMs
+CoaBots.Scheduling.NearRangeYd = 30
+CoaBots.Scheduling.MidRangeYd = 80
+CoaBots.Scheduling.FarIdleIntervalMs = 1000
 CoaBots.Scheduling.DamageWake = 1
 
 # Admission budgets for background work, in microseconds per world update.
