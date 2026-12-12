@@ -3999,13 +3999,14 @@ void BotMgr::Update(uint32 diff)
     }
 
     // Diagnosis-only telemetry (no behavior change): one counter line a minute while a
-    // controlled 60 s group fight runs; the tester greps "BOT-COUNTERS".
+    // controlled 60 s group fight runs; it is debug level, so the tester sets
+    // Logger.module.coa-playerbots to debug and greps "BOT-COUNTERS".
     static uint32 counterLogTimer = 0;
     counterLogTimer += diff;
     if (counterLogTimer >= 60000)
     {
         counterLogTimer = 0;
-        LOG_INFO("module.coa-playerbots", "{}", BotAI::CombatCounterLine());
+        LOG_DEBUG("module.coa-playerbots", "{}", BotAI::CombatCounterLine());
     }
     UpdateCompanionResurrects(diff);
     LazyUpdate(diff);
