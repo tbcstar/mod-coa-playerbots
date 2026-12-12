@@ -462,10 +462,23 @@ namespace
                     break;
             }
 
+            // Last resort. A reference build spends the whole budget that player had at 60, and some
+            // rotation roots have no entry of this spec at all, so the budget-checked path can
+            // legitimately refuse a root the profile declares as part of the spec's core loop. The
+            // whitelist here is exactly the spec's profile descriptors -- not "learn everything" --
+            // so a bot that would otherwise open every fight with nothing but auto-attack learns
+            // that root directly, and the fallback is logged instead of staying invisible.
+            auto learnDirectly = [&](std::string const& why)
+            {
+                bot->learnSpell(root, false);
+                ++granted;
+                LOG_INFO("module.coa-playerbots", "BotTalentBuilds: learned rotation root {} for '{}' directly (class {} spec {}; {})",
+                    root, bot->GetName(), uint32(classId), specId, why);
+            };
+
             if (!best)
             {
-                LOG_INFO("module.coa-playerbots", "BotTalentBuilds: class {} spec {} rotation root {} has no talent entry of this spec; '{}' will report it as not known",
-                    uint32(classId), specId, root, bot->GetName());
+                learnDirectly("no talent entry of this spec grants it");
                 continue;
             }
 
@@ -478,8 +491,7 @@ namespace
             }
             else
             {
-                LOG_INFO("module.coa-playerbots", "BotTalentBuilds: could not grant rotation root {} to '{}' through entry {}: {}",
-                    root, bot->GetName(), best->EntryId, error);
+                learnDirectly(error);
             }
         }
 
