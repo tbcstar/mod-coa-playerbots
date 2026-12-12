@@ -38,50 +38,17 @@ namespace BotAI
             p.useRangedAutoRepeat = true;
             p.preferredEngageDistance = PROFILE_RANGED_ENGAGE_DISTANCE;
 
-            // 1. Party Buff: War Cry
-            {
-                AbilityDescriptor d;
-                d.name = "War Cry";
-                d.rootSpellId = 500995;
-                d.tags = AbilityTag::Buff;
-                d.targetType = TargetType::Self;
-                d.missingAuraOnCaster = 500995;
-                d.internalThrottleMs = 30000;
-                d.baseScore = 180.0f;
-                p.abilities.push_back(d);
-            }
+            // War Cry (500995), Savage Rage (800954) and Crush (500915) are not in this specialization:
+            // the client talent table grants War Cry from the Ancestry tab and Crush from the Brutality tab
+            // (CharacterAdvancement entries 29782 and 31151), SetTalentRank() refuses a cross-spec entry by
+            // design, and 800954 is absent from both spell_dbc and the class trainer data, so a Headhunting
+            // barbarian can never cast those three. Listing them here only produced "not known/resolvable"
+            // rejections on every evaluation; see docs/combat-intelligence/TRAINING_RESULTS.md.
 
-            // 2. Burst Offensive CD: Savage Rage
-            {
-                AbilityDescriptor d;
-                d.name = "Savage Rage";
-                d.rootSpellId = 800954;
-                d.tags = AbilityTag::OffensiveCD;
-                d.targetType = TargetType::Self;
-                d.missingAuraOnCaster = 800954;
-                d.internalThrottleMs = 45000;
-                d.baseScore = 240.0f;
-                p.abilities.push_back(d);
-            }
-
-            // 3. Mobility / Leap: Berserker Rush
-            {
-                AbilityDescriptor d;
-                d.name = "Berserker Rush";
-                d.rootSpellId = 560518;
-                d.tags = AbilityTag::MeleeAttack | AbilityTag::CrowdControl;
-                d.targetType = TargetType::CurrentTarget;
-                d.baseScore = 210.0f;
-                d.customScorer = [](CombatContext const& ctx, AbilityDescriptor const&) -> float
-                {
-                    if (!ctx.victim) return -1.0f;
-                    float dist = ctx.bot->GetDistance(ctx.victim);
-                    return (dist >= 8.0f && dist <= 25.0f) ? 80.0f : -1.0f;
-                };
-                p.abilities.push_back(d);
-            }
-
-            // 4. Primary Ranged Thrown Attacks
+            // Berserker Rush (560518) and Impaling Spear (503092) are gated the same way: their talent
+            // entries (5329, 5794) need section investment a full reference build has already spent its
+            // budget on, so this spec never holds them either.
+            // 3. Primary Ranged Thrown Attacks
             {
                 AbilityDescriptor d;
                 d.name = "Berserker Axe";
@@ -123,15 +90,6 @@ namespace BotAI
             }
             {
                 AbilityDescriptor d;
-                d.name = "Crush";
-                d.rootSpellId = 500915;
-                d.tags = AbilityTag::MeleeAttack | AbilityTag::CrowdControl;
-                d.targetType = TargetType::CurrentTarget;
-                d.baseScore = 160.0f;
-                p.abilities.push_back(d);
-            }
-            {
-                AbilityDescriptor d;
                 d.name = "Whirling Advance";
                 d.rootSpellId = 500919;
                 d.tags = AbilityTag::AoEDamage;
@@ -149,16 +107,10 @@ namespace BotAI
                 d.baseScore = 280.0f;
                 p.abilities.push_back(d);
             }
-            {
-                AbilityDescriptor d;
-                // 50 energy frontal line, 6 s cooldown
-                d.name = "Impaling Spear";
-                d.rootSpellId = 503092;
-                d.tags = AbilityTag::RangedAttack;
-                d.targetType = TargetType::CurrentTarget;
-                d.baseScore = 270.0f;
-                p.abilities.push_back(d);
-            }
+            // Impaling Spear (503092) is not in this spec's reference build and the talent entry
+            // that would grant it stays behind an unfunded section gate plus a spent budget, so a
+            // level-60 Headhunting barbarian never holds it; listing it only produced
+            // "not known/resolvable" rejections on every evaluation.
             {
                 AbilityDescriptor d;
                 // 20 energy bleed that spreads

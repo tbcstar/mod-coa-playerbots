@@ -13,6 +13,9 @@
 #include "composition/RoleComposition.h"
 #include "BotMgr.h"
 #include "AscensionFreepick.h"
+#include "profiles/ProfileRegistry.h"
+#include "AscensionSpellProgressionData.h"
+#include <tuple>
 #include "BotRebornSpecChoice.h"
 #include "ClassSpecRoles.h"
 #include "BotRoleRoster.h"
@@ -386,6 +389,103 @@ TalentBuild const* GetBuild(uint8 classId, uint32 specId)
     return nullptr;
 }
 
+namespace
+{
+    // A reference build is a real player's allocation: it spends every point that player had at 60,
+    // which can leave one of the specialization's own core abilities unbought. The rotation profiles
+    // are this repository's statement of what a spec must be able to cast (SPEC_VALIDATION_MATRIX.md
+    // is generated from them), so a bot that cannot cast them reports "not known/resolvable" on every
+    // attempt and opens fights with nothing but its auto-attack. Grant those roots through the same
+    // budget-checked talent path a player uses, before the build spends the budget, so a core ability
+    // is never the thing that falls off the end. Entries of another specialization are never taken:
+    // SetTalentRank() refuses them by design.
+    uint32 GrantMissingRotationRoots(Player* bot, uint8 classId, uint32 specId)
+    {
+        if (!bot || !specId)
+            return 0;
+
+        std::vector<uint32> roots;
+        for (BotAI::CombatProfile const& profile : BotAI::ProfileRegistry::GetAllProfiles())
+        {
+            if (profile.classId != classId || profile.specId != specId)
+                continue;
+            for (BotAI::AbilityDescriptor const& ability : profile.abilities)
+                if (ability.rootSpellId)
+                    roots.push_back(ability.rootSpellId);
+        }
+
+        if (roots.empty())
+            return 0;
+
+        std::sort(roots.begin(), roots.end());
+        roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+
+        uint32 granted = 0;
+        for (uint32 root : roots)
+        {
+            if (bot->HasSpell(root))
+                continue;
+
+            // A root can also arrive through the class rank ladder (503092 is learned at 60 by whoever
+            // knows 500984), so any talent entry granting a spell of the same ladder counts.
+            std::vector<uint32> wanted{ root };
+            for (AscensionProgression::Rank const& rank : AscensionProgression::Ranks)
+                if (rank.ClassId == classId && rank.SpellId == root && rank.FirstSpellId != root)
+                    wanted.push_back(rank.FirstSpellId);
+
+            AscensionCompatData::CoATalentEntry const* best = nullptr;
+            for (uint32 want : wanted)
+            {
+                for (AscensionCompatData::CoATalentEntry const& entry : AscensionCompatData::CoATalentEntries)
+                {
+                    if (entry.ClassId != classId)
+                        continue;
+                    if (entry.SpecId && entry.SpecId != specId)
+                        continue;
+                    if (entry.RequiredLevel > bot->GetLevel())
+                        continue;
+
+                    bool grants = false;
+                    for (uint8 rank = 0; rank < entry.SpellCount; ++rank)
+                        if (entry.SpellIds[rank] == want)
+                            grants = true;
+
+                    if (!grants)
+                        continue;
+
+                    if (!best || std::tie(entry.TECost, entry.AECost, entry.RequiredLevel) <
+                        std::tie(best->TECost, best->AECost, best->RequiredLevel))
+                        best = &entry;
+                }
+
+                if (best)
+                    break;
+            }
+
+            if (!best)
+            {
+                LOG_INFO("module.coa-playerbots", "BotTalentBuilds: class {} spec {} rotation root {} has no talent entry of this spec; '{}' will report it as not known",
+                    uint32(classId), specId, root, bot->GetName());
+                continue;
+            }
+
+            std::string error;
+            if (AscensionClassServiceBridge::SetTalentRank(bot, *best, 1, error))
+            {
+                ++granted;
+                LOG_INFO("module.coa-playerbots", "BotTalentBuilds: granted rotation root {} to '{}' through talent entry {} (class {} spec {})",
+                    root, bot->GetName(), best->EntryId, uint32(classId), specId);
+            }
+            else
+            {
+                LOG_INFO("module.coa-playerbots", "BotTalentBuilds: could not grant rotation root {} to '{}' through entry {}: {}",
+                    root, bot->GetName(), best->EntryId, error);
+            }
+        }
+
+        return granted;
+    }
+}
 void ApplyBuildForLevel(Player* bot, uint8 toLevel)
 {
     if (!bot || toLevel < 10)
@@ -395,41 +495,85 @@ void ApplyBuildForLevel(Player* bot, uint8 toLevel)
     if (!specId)
         specId = ChooseSpecForBot(bot);
 
+    uint32 const grantedRoots = GrantMissingRotationRoots(bot, bot->getClass(), specId);
+
     TalentBuild const* build = GetBuild(bot->getClass(), specId);
     if (!build)
+    {
+        if (grantedRoots)
+            LOG_INFO("module.coa-playerbots", "BotTalentBuilds: '{}' has no reference build for class {} spec {}, but {} rotation root(s) were granted",
+                bot->GetName(), uint32(bot->getClass()), specId, grantedRoots);
         return;
-
+    }
     uint8 maxPickLevel = std::min<uint8>(toLevel, 60);
     uint32 pointsSpent = 0;
-    uint32 pointsSkipped = 0;
 
+    // The reference builds list their picks in the order a player took them, which is not the
+    // order the trees accept them: a pick whose tab has not been funded yet is refused with
+    // "invest more points in this tab first" even though the picks doing the funding are in the
+    // same build further down the list. Applying the list again until a pass changes nothing lets
+    // those picks land without depending on the list's order; picks that only the budget refuses
+    // stay refused, so this converges instead of retrying forever.
+    std::vector<TalentPick const*> pending;
+    pending.reserve(build->picks.size());
     for (TalentPick const& pick : build->picks)
+        if (pick.level <= maxPickLevel)
+            pending.push_back(&pick);
+
+    std::string lastError;
+    while (!pending.empty())
     {
-        if (pick.level > maxPickLevel)
+        std::vector<TalentPick const*> refused;
+        refused.reserve(pending.size());
+
+        for (TalentPick const* pick : pending)
+        {
+            AscensionCompatData::CoATalentEntry const* entry = FindTalentEntry(pick->entryId);
+            if (!entry)
+                continue;
+
+            // Set through the real budget-checked path (AscensionClassServiceBridge::
+            // SetTalentRank, see docs/core-patches.md's "Patch 3") instead of learnSpell()-ing
+            // pick.spellId directly -- that used to bypass the class/spec talent-point budget
+            // entirely and skip the in-memory active-spec bookkeeping
+            // GetActiveSpecialization() depends on. A failure here (most commonly: this pick
+            // costs more than this level's remaining budget) is expected for a bot below the
+            // level a real player would have earned the points for, so it's skipped rather
+            // than forced through -- but only after a later pass stops making progress.
+            std::string error;
+            if (AscensionClassServiceBridge::SetTalentRank(bot, *entry, pick->rank, error))
+            {
+                ++pointsSpent;
+                continue;
+            }
+
+            refused.push_back(pick);
+            lastError = std::move(error);
+        }
+
+        if (refused.size() == pending.size())
             break;
 
-        AscensionCompatData::CoATalentEntry const* entry = FindTalentEntry(pick.entryId);
-        if (!entry)
-            continue;
-
-        // Set through the real budget-checked path (AscensionClassServiceBridge::
-        // SetTalentRank, see docs/core-patches.md's "Patch 3") instead of learnSpell()-ing
-        // pick.spellId directly -- that used to bypass the class/spec talent-point budget
-        // entirely and skip the in-memory active-spec bookkeeping
-        // GetActiveSpecialization() depends on. A failure here (most commonly: this pick
-        // costs more than this level's remaining budget) is expected for a bot below the
-        // level a real player would have earned the points for, so it's skipped rather
-        // than forced through.
-        std::string error;
-        if (AscensionClassServiceBridge::SetTalentRank(bot, *entry, pick.rank, error))
-            ++pointsSpent;
-        else
-            ++pointsSkipped;
+        pending.swap(refused);
     }
 
+    // Roots that the specialization's tree gates behind its own tab investment could not be granted
+    // before the build had funded that tab; the build has now spent what it spends, so try them once
+    // more. Idempotent: every root already held is skipped, and a root the budget no longer covers is
+    // simply reported as not known.
+    if (build)
+    {
+        uint32 const grantedAfterBuild = GrantMissingRotationRoots(bot, bot->getClass(), specId);
+        if (grantedAfterBuild)
+            LOG_INFO("module.coa-playerbots", "BotTalentBuilds: granted {} more rotation root(s) to '{}' after its build (class {} spec {})",
+                grantedAfterBuild, bot->GetName(), uint32(bot->getClass()), specId);
+    }
+
+    uint32 pointsSkipped = uint32(pending.size());
+
     if (pointsSkipped)
-        LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotTalentBuilds: bot '{}' skipped {} of {} build pick(s) for spec {} at level {} (budget or other limit).",
-            bot->GetName(), pointsSkipped, pointsSpent + pointsSkipped, specId, toLevel);
+        LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotTalentBuilds: bot '{}' skipped {} of {} build pick(s) for spec {} at level {} ({})",
+            bot->GetName(), pointsSkipped, pointsSpent + pointsSkipped, specId, toLevel, lastError);
 
     // Unrelated to the Ascension AE/TE point system above -- keeps the stock WotLK talent
     // UI from showing unspent points for a character that never spends them the normal way.

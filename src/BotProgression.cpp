@@ -20,15 +20,26 @@
 #include <mutex>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace
 {
-    // npc_ascension_training_book (mod-ascension-compat): the gossip a player uses to receive the
-    // class abilities their level allows while CoA.AutoProgression is off.
+    // Book of Ascension. Since rev_20260918_21_spellbook_trainer.sql the template runs
+    // mod-spellbook's "npc_spellbook_trainer" script, and the gossip action that makes it teach
+    // every row the character can still learn is GOSSIP_ACTION_INFO_DEF
+    // (modules/mod-spellbook/src/spellbook.cpp:861). The compat layer's book answered
+    // GOSSIP_ACTION_INFO_DEF + 1; sending that to the current template is accepted by nobody, so
+    // the call returned without teaching anything and a fresh bot kept only its talent picks.
     constexpr uint32 BOOK_OF_ASCENSION_CREATURE = 75115;
-    constexpr uint32 BOOK_RESTORE_ABILITIES_ACTION = GOSSIP_ACTION_INFO_DEF + 1;
+    constexpr uint32 BOOK_RESTORE_ABILITIES_ACTION = GOSSIP_ACTION_INFO_DEF;
+
+    // "The book taught nothing" is reported once per bot: the action is idempotent, so a fully
+    // caught-up bot legitimately learns nothing on every level-up, and one line per bot is enough
+    // to notice the book going silent again -- which is how the whole class kit went missing.
+    std::mutex s_bookWarningsMutex;
+    std::unordered_set<ObjectGuid> s_bookTaughtNothing;
 
     // Book of Artisans, the "Personal Guide" profession trainer (creature_default_trainer 200001).
     constexpr uint32 BOOK_OF_ARTISANS_CREATURE = 57500;
@@ -208,16 +219,38 @@ namespace BotProgression
                 bot->GetName());
             return;
         }
-
         uint32 before = uint32(bot->GetSpellMap().size());
-        sScriptMgr->OnGossipSelect(bot, book, GOSSIP_SENDER_MAIN, BOOK_RESTORE_ABILITIES_ACTION);
+        // The book's learn action sells only the rows it can see as available at that moment, and a
+        // higher rank of a ladder becomes available only once the rank under it is held. One pass
+        // therefore stops at each ladder's first rank, so keep asking while a pass still teaches
+        // something. Ten passes covers the deepest ladder in the tables and stays bounded.
+        for (uint32 pass = 0; pass < 10; ++pass)
+        {
+            uint32 passBefore = uint32(bot->GetSpellMap().size());
+            sScriptMgr->OnGossipSelect(bot, book, GOSSIP_SENDER_MAIN, BOOK_RESTORE_ABILITIES_ACTION);
+            if (bot->GetSpellMap().size() == passBefore)
+                break;
+        }
         book->DespawnOrUnsummon();
-
         uint32 after = uint32(bot->GetSpellMap().size());
         if (after > before)
+        {
             LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
                 "BotProgression: '{}' learned {} spell(s) from its Book of Ascension at level {}.",
                 bot->GetName(), after - before, bot->GetLevel());
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(s_bookWarningsMutex);
+            if (!s_bookTaughtNothing.insert(bot->GetGUID()).second)
+                return;
+        }
+
+        LOG_WARN(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+            "BotProgression: '{}' learned nothing from its Book of Ascension at level {} ({} spell(s) in the "
+            "book). Expected once every row is known; otherwise the book's gossip action no longer matches.",
+            bot->GetName(), bot->GetLevel(), after);
     }
 
     uint32 LearnRecipesFromBook(Player* bot)
