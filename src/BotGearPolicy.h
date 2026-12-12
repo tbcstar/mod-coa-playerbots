@@ -23,6 +23,22 @@ constexpr bool FitsLevel(unsigned level, unsigned requiredLevel, unsigned itemLe
         quality >= 1 && quality <= MaxQuality(level);
 }
 
+// Bots below this level wear heirlooms only; at the cap they switch to the normal item-level roll.
+constexpr unsigned HeirloomLevelCap = 60;
+
+// Heirlooms are the one quality FitsLevel rejects on purpose (MaxQuality stops at rare before the
+// cap), so they get their own gate: the item level a heirloom shows is the level-scaled one the core
+// computes, never the row's own ItemLevel, and heirloom rows are RequiredLevel 1.
+constexpr bool IsHeirloomQuality(unsigned quality)
+{
+    return quality == 7; // ITEM_QUALITY_HEIRLOOM
+}
+
+constexpr bool HeirloomFitsLevel(unsigned level, unsigned requiredLevel)
+{
+    return level && level < HeirloomLevelCap && requiredLevel <= level;
+}
+
 constexpr unsigned PvpPower(unsigned spell)
 {
     if (spell >= 101700 && spell <= 101799)

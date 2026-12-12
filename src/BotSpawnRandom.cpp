@@ -28,6 +28,7 @@
 #include "BotSpawnRandom.h"
 #include "BotLevelBracketPolicy.h"
 #include "BotGear.h"
+#include "BotGearPolicy.h"
 #include "BotPerformance.h"
 #include "AccountMgr.h"
 #include "BotAI.h"
@@ -1901,12 +1902,19 @@ std::vector<uint32> GearPool(Player* bot, uint32 itemClass, uint32 subclass, uin
 // class/spec genuinely can't use must never cost it whatever it already had equipped).
 bool repairingGear = false;
 
-bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidates, uint8 level)
+// Below the heirloom cap "acceptable" means "heirloom": a levelling bot never keeps a green, so the
+// same predicate has to drive the existing-piece check and the candidate filter (see TryEquipBestOf).
+bool AcceptablePiece(Player* bot, ItemTemplate const* item, bool heirloomOnly)
+{
+    return heirloomOnly ? BotGear::AllowedHeirloom(bot, item) : BotGear::Allowed(bot, item);
+}
+
+bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidates, uint8 level, bool heirloomOnly = false)
 {
     CoaBotPerf::Scope scope(CoaBotPerf::Metric::GearEquip);
     if (repairingGear)
         if (Item* existing = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            if (BotGear::Allowed(bot, existing->GetTemplate()) || BotAI::IsProfessionTool(existing->GetTemplate()))
+            if (AcceptablePiece(bot, existing->GetTemplate(), heirloomOnly) || BotAI::IsProfessionTool(existing->GetTemplate()))
                 return false;
     uint32 activeSpec = bot->GetPlayerSetting("core.ascension_active_spec", 0).value;
     BotRole role = BotAI::GetRoleForClassSpec(bot->getClass(), activeSpec);
@@ -1916,7 +1924,7 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
 
     if (Item* existing = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
     {
-        if (ItemTemplate const* existingTmpl = existing->GetTemplate(); BotGear::Allowed(bot, existingTmpl))
+        if (ItemTemplate const* existingTmpl = existing->GetTemplate(); AcceptablePiece(bot, existingTmpl, heirloomOnly))
             bestScore = BotAI::ScoreItemForBot(bot, existingTmpl, role) + BotGear::PowerScore(bot, existingTmpl);
     }
 
@@ -1938,7 +1946,7 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
         if (!itemId)
             continue;
         ItemTemplate const* tmpl = sObjectMgr->GetItemTemplate(itemId);
-        if (!BotGear::Allowed(bot, tmpl) || !sBotMgr->MatchesGearPreference(bot, itemId))
+        if (!AcceptablePiece(bot, tmpl, heirloomOnly) || !sBotMgr->MatchesGearPreference(bot, itemId))
             continue;
 
         uint16 dest = uint16(slot) | (uint16(INVENTORY_SLOT_BAG_0) << 8);
@@ -1970,6 +1978,219 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
     return false;
 }
 
+// Heirloom gear for bots below the level cap: one query fills an inventory-type -> entries map and
+// every candidate below comes from it, so a levelling bot never rolls a normal item. A slot with no
+// heirloom of the right type in item_template simply stays empty -- BotGear::Allowed refuses
+// everything else there, which is what stops a quiet fallback to greens.
+std::unordered_map<uint32, std::vector<uint32>> const& HeirloomCatalogue()
+{
+    static std::unordered_map<uint32, std::vector<uint32>> catalogue;
+    static bool loaded = false;
+    if (loaded)
+        return catalogue;
+    loaded = true;
+
+    QueryResult result = WorldDatabase.Query(
+        "SELECT entry, InventoryType FROM item_template WHERE Quality = {} AND class IN ({}, {}) ORDER BY InventoryType, entry",
+        uint32(ITEM_QUALITY_HEIRLOOM), uint32(ITEM_CLASS_WEAPON), uint32(ITEM_CLASS_ARMOR));
+    uint32 entries = 0;
+    if (result)
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            catalogue[fields[1].Get<uint32>()].push_back(fields[0].Get<uint32>());
+            ++entries;
+        } while (result->NextRow());
+    }
+    LOG_INFO("module.coa-playerbots.gear",
+        "Heirloom gear: {} heirloom item(s) across {} equipment slot type(s) for bots below level {}.",
+        entries, uint32(catalogue.size()), uint32(BotGearPolicy::HeirloomLevelCap));
+    return catalogue;
+}
+
+std::vector<uint32> HeirloomPool(Player* bot, uint32 const* inventoryTypes, size_t count)
+{
+    CoaBotPerf::Scope scope(CoaBotPerf::Metric::GearPool);
+    auto const& catalogue = HeirloomCatalogue();
+    std::vector<uint32> pool;
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto const it = catalogue.find(inventoryTypes[i]);
+        if (it == catalogue.end())
+            continue;
+        for (uint32 entry : it->second)
+            if (ItemTemplate const* tmpl = sObjectMgr->GetItemTemplate(entry); tmpl && BotGear::AllowedHeirloom(bot, tmpl))
+                pool.push_back(entry);
+    }
+    std::sort(pool.begin(), pool.end());
+    pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
+    return pool;
+}
+
+// One line per bot per ten-level band when a slot has no heirloom at all: a levelling bot can be
+// missing the same slots for its whole life, and a per-pass line would read like a ticker.
+std::unordered_map<uint32, uint32> s_heirloomSlotNotes;
+
+void NoteEmptyHeirloomSlots(Player* bot, std::string const& slots)
+{
+    if (slots.empty())
+        return;
+    uint32 const band = uint32(bot->GetLevel()) / 10;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    auto const it = s_heirloomSlotNotes.find(guid);
+    if (it != s_heirloomSlotNotes.end() && it->second == band)
+        return;
+    s_heirloomSlotNotes[guid] = band;
+    LOG_INFO("module.coa-playerbots.gear",
+        "Heirloom gear: '{}' (class {}, level {}) has no heirloom for slot(s) {}; those stay empty.",
+        bot->GetName(), uint32(bot->getClass()), uint32(bot->GetLevel()), slots);
+}
+
+// A kit can demand a weapon subclass no heirloom offers (Headhunting before the thrown heirlooms,
+// a caster's off-hand-only family). Saying so once per band keeps the gear repair line from reading
+// like a tick when there is nothing wrong with the bot that any item could fix.
+std::unordered_map<uint32, uint32> s_heirloomKitNotes;
+
+void NoteHeirloomKitGap(Player* bot)
+{
+    uint32 const band = uint32(bot->GetLevel()) / 10;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    auto const it = s_heirloomKitNotes.find(guid);
+    if (it != s_heirloomKitNotes.end() && it->second == band)
+        return;
+    s_heirloomKitNotes[guid] = band;
+    LOG_INFO("module.coa-playerbots.gear",
+        "Heirloom gear: '{}' (class {}, level {}) needs a weapon subclass no heirloom covers; that slot stays empty.",
+        bot->GetName(), uint32(bot->getClass()), uint32(bot->GetLevel()));
+}
+
+// Heirloom gear-up: the slot plan of GearUpFreshBotForLevel, but every candidate is an heirloom. The
+// two ring and two trinket slots draw from disjoint halves of their pool so a bot never needs the
+// same heirloom twice; a lone heirloom therefore fills one slot and leaves the other empty.
+void GearUpWithHeirlooms(Player* bot, uint8 level)
+{
+    struct SlotPlan
+    {
+        uint8 slot;
+        uint32 inventoryTypes[4];
+    };
+    static SlotPlan const plans[] = {
+        { EQUIPMENT_SLOT_HEAD, { INVTYPE_HEAD } },
+        { EQUIPMENT_SLOT_SHOULDERS, { INVTYPE_SHOULDERS } },
+        { EQUIPMENT_SLOT_CHEST, { INVTYPE_CHEST, INVTYPE_ROBE } },
+        { EQUIPMENT_SLOT_WAIST, { INVTYPE_WAIST } },
+        { EQUIPMENT_SLOT_LEGS, { INVTYPE_LEGS } },
+        { EQUIPMENT_SLOT_FEET, { INVTYPE_FEET } },
+        { EQUIPMENT_SLOT_WRISTS, { INVTYPE_WRISTS } },
+        { EQUIPMENT_SLOT_HANDS, { INVTYPE_HANDS } },
+        { EQUIPMENT_SLOT_BACK, { INVTYPE_CLOAK } },
+        { EQUIPMENT_SLOT_NECK, { INVTYPE_NECK } },
+        { EQUIPMENT_SLOT_MAINHAND, { INVTYPE_2HWEAPON, INVTYPE_WEAPON, INVTYPE_WEAPONMAINHAND } },
+        { EQUIPMENT_SLOT_OFFHAND, { INVTYPE_SHIELD, INVTYPE_HOLDABLE, INVTYPE_WEAPONOFFHAND } },
+        // THROWN is a separate inventory type from RANGED/RANGEDRIGHT (Headhunting barbarians throw
+        // axes), so a ranged demand can only be met by listing it here.
+        { EQUIPMENT_SLOT_RANGED, { INVTYPE_RANGED, INVTYPE_RANGEDRIGHT, INVTYPE_THROWN, INVTYPE_RELIC } },
+    };
+
+    auto slotName = [](uint8 slot) -> std::string
+    {
+        switch (slot)
+        {
+            case EQUIPMENT_SLOT_HEAD: return "head";
+            case EQUIPMENT_SLOT_SHOULDERS: return "shoulders";
+            case EQUIPMENT_SLOT_CHEST: return "chest";
+            case EQUIPMENT_SLOT_WAIST: return "waist";
+            case EQUIPMENT_SLOT_LEGS: return "legs";
+            case EQUIPMENT_SLOT_FEET: return "feet";
+            case EQUIPMENT_SLOT_WRISTS: return "wrists";
+            case EQUIPMENT_SLOT_HANDS: return "hands";
+            case EQUIPMENT_SLOT_BACK: return "back";
+            case EQUIPMENT_SLOT_NECK: return "neck";
+            case EQUIPMENT_SLOT_MAINHAND: return "main hand";
+            case EQUIPMENT_SLOT_OFFHAND: return "off hand";
+            case EQUIPMENT_SLOT_RANGED: return "ranged";
+            case EQUIPMENT_SLOT_FINGER1: return "finger 1";
+            case EQUIPMENT_SLOT_FINGER2: return "finger 2";
+            case EQUIPMENT_SLOT_TRINKET1: return "trinket 1";
+            case EQUIPMENT_SLOT_TRINKET2: return "trinket 2";
+            default: return Acore::StringFormat("slot {}", uint32(slot));
+        }
+    };
+
+    std::string emptySlots;
+    auto noteEmpty = [&emptySlots, &slotName](uint8 slot)
+    {
+        if (!emptySlots.empty())
+            emptySlots += ", ";
+        emptySlots += slotName(slot);
+    };
+
+    for (SlotPlan const& plan : plans)
+    {
+        // A two-hander leaves no room for an off hand; the engine would refuse the piece anyway.
+        if (plan.slot == EQUIPMENT_SLOT_OFFHAND)
+        {
+            if (Item* mainHand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+                mainHand && mainHand->GetTemplate()->InventoryType == INVTYPE_2HWEAPON)
+                continue;
+        }
+        size_t typeCount = 0;
+        while (typeCount < 4 && plan.inventoryTypes[typeCount])
+            ++typeCount;
+        std::vector<uint32> candidates = HeirloomPool(bot, plan.inventoryTypes, typeCount);
+        if (candidates.empty())
+        {
+            noteEmpty(plan.slot);
+            continue;
+        }
+        if (plan.slot == EQUIPMENT_SLOT_MAINHAND || plan.slot == EQUIPMENT_SLOT_OFFHAND ||
+            plan.slot == EQUIPMENT_SLOT_RANGED)
+        {
+            // Prefer a weapon the learned kit can actually use (BotAI::WeaponSatisfiesKit): a better
+            // scored heirloom of the wrong subclass leaves the core spells uncastable, so a narrower
+            // pool beats a higher number. Falls back to the whole pool rather than emptying the slot.
+            std::vector<uint32> fitting;
+            for (uint32 entry : candidates)
+                if (BotAI::WeaponSatisfiesKit(bot, sObjectMgr->GetItemTemplate(entry), plan.slot))
+                    fitting.push_back(entry);
+            if (!fitting.empty())
+                candidates.swap(fitting);
+        }
+        TryEquipBestOf(bot, plan.slot, candidates, level, true);
+    }
+
+    auto fillPair = [bot, level](uint8 first, uint8 second, std::vector<uint32> const& pool)
+    {
+        if (pool.empty())
+            return false;
+        std::vector<uint32> a, b;
+        for (size_t i = 0; i < pool.size(); ++i)
+            (i % 2 == 0 ? a : b).push_back(pool[i]);
+        TryEquipBestOf(bot, first, a, level, true);
+        if (!b.empty())
+            TryEquipBestOf(bot, second, b, level, true);
+        return true;
+    };
+
+    static uint32 const fingerTypes[] = { INVTYPE_FINGER };
+    static uint32 const trinketTypes[] = { INVTYPE_TRINKET };
+    if (!fillPair(EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2, HeirloomPool(bot, fingerTypes, 1)))
+    {
+        noteEmpty(EQUIPMENT_SLOT_FINGER1);
+        noteEmpty(EQUIPMENT_SLOT_FINGER2);
+    }
+    if (!fillPair(EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2, HeirloomPool(bot, trinketTypes, 1)))
+    {
+        noteEmpty(EQUIPMENT_SLOT_TRINKET1);
+        noteEmpty(EQUIPMENT_SLOT_TRINKET2);
+    }
+
+    NoteEmptyHeirloomSlots(bot, emptySlots);
+    if (BotAI::KitGearMismatch(bot))
+        NoteHeirloomKitGap(bot);
+}
+
 // Level-bracketed gear-up for a freshly created/leveled bot -- same 15-slot coverage and
 // "try every armor type, first that's actually equippable wins" shape as BotMgr::GearUpBot (see
 // its header comment: getClass() returns this realm's own custom ClassId, not a stock 1-11
@@ -1978,6 +2199,14 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
 // items (see GearPool), so bots look levelled rather than uniformly best-in-slot.
 void GearUpFreshBotForLevel(Player* bot, uint8 level)
 {
+    // Bots below the heirloom cap wear heirlooms only: no normal item ever rolls for them, so a
+    // levelling bot looks like an heirloom twink instead of a green-dressed one. BotGear::Allowed
+    // enforces the same rule, which is what strips greens off a bot that already had them.
+    if (BotGear::IsHeirloomOnlyLevel(level))
+    {
+        GearUpWithHeirlooms(bot, level);
+        return;
+    }
     static uint8 const armorSlots[8] = {
         EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_SHOULDERS, EQUIPMENT_SLOT_CHEST, EQUIPMENT_SLOT_WAIST,
         EQUIPMENT_SLOT_LEGS, EQUIPMENT_SLOT_FEET, EQUIPMENT_SLOT_WRISTS, EQUIPMENT_SLOT_HANDS,

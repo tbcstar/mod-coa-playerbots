@@ -948,6 +948,25 @@ bool KitGearMismatch(Player* bot)
     return !satisfied(demand.melee, EQUIPMENT_SLOT_MAINHAND) || !satisfied(demand.ranged, EQUIPMENT_SLOT_RANGED);
 }
 
+bool WeaponSatisfiesKit(Player* bot, ItemTemplate const* proto, uint8 slot)
+{
+    if (!bot || !proto)
+        return false;
+    KitWeaponDemand const demand = GetKitWeaponDemand(bot);
+    if (slot == EQUIPMENT_SLOT_OFFHAND && demand.needsShield)
+        return proto->InventoryType == INVTYPE_SHIELD;
+    std::vector<uint32> const& masks = slot == EQUIPMENT_SLOT_RANGED ? demand.ranged : demand.melee;
+    if (masks.empty())
+        return true;
+    if (proto->Class != ITEM_CLASS_WEAPON)
+        return false;
+    uint32 const bit = 1u << proto->SubClass;
+    for (uint32 mask : masks)
+        if (mask & bit)
+            return true;
+    return false;
+}
+
 namespace
 {
 std::atomic<bool> s_legacyGearScoring{false};
@@ -2480,17 +2499,16 @@ void BreakGroupStalemate(Player* tank, Group* group)
 // creature spawn data and CREATURE_FLAG_EXTRA_DUNGEON_BOSS flags.
 void TryAutoPullInInstance(Player* bot)
 {
-    // Why the tank is not running point, one line per reason change (at most every 5 s per bot): without it a tank that just stands there
-    // gives no hint which of the checks below stopped it.
+    // Why the tank is not running point, one line per reason change per bot: without it a tank that just stands there
+    // gives no hint which of the checks below stopped it, and a reason that keeps holding is never repeated.
     auto note = [bot](char const* reason)
     {
-        static std::unordered_map<ObjectGuid, std::pair<std::string, uint32>> last;
+        static std::unordered_map<ObjectGuid, std::string> last;
         _autoDungeonLastNote[bot->GetGUID()] = reason;
-        auto& entry = last[bot->GetGUID()];
-        uint32 now = getMSTime();
-        if (entry.first == reason && now - entry.second < 5000)
+        std::string& entry = last[bot->GetGUID()];
+        if (entry == reason)
             return;
-        entry = { reason, now };
+        entry = reason;
         LOG_INFO("module.coa-playerbots", "AutoDungeon: tank '{}': {}.", bot->GetName(), reason);
     };
 

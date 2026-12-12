@@ -136,6 +136,10 @@ namespace BotAI
     // requirement" and it fights with white hits.
     bool KitGearMismatch(Player* bot);
 
+    // The per-weapon half of KitGearMismatch: would carrying `proto` in `slot` leave the bot's learned
+    // kit satisfied? Empty demand means nothing is required, so any weapon passes.
+    bool WeaponSatisfiesKit(Player* bot, ItemTemplate const* proto, uint8 slot);
+
     // Training A/B switch: true makes ScoreItemForBot use the old class-only stat guess instead of the spec stat model.
     void SetLegacyGearScoring(bool legacy);
 

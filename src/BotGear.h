@@ -18,6 +18,10 @@ void SetProbeUnlock(Player* bot, bool unlocked);
 void LockTraining(Player* bot);
 bool Allowed(Player* bot, ItemTemplate const* item);
 bool AllowedAtLevel(uint8 level, ItemTemplate const* item);
+// Bots below BotGearPolicy::HeirloomLevelCap wear heirlooms only (never normal gear), so both the
+// "is this piece acceptable" checks and the heirloom picker go through these two.
+bool IsHeirloomOnlyLevel(uint8 level);
+bool AllowedHeirloom(Player* bot, ItemTemplate const* item);
 float PowerScore(Player* bot, ItemTemplate const* item);
 bool PreserveSlot(Player* bot, uint8 slot);
 bool Archived(Item const* item);

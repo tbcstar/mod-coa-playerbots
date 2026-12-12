@@ -174,9 +174,41 @@ bool AllowedAtLevel(uint8 level, ItemTemplate const* item)
     return true;
 }
 
+bool IsHeirloomOnlyLevel(uint8 level)
+{
+    return level && level < BotGearPolicy::HeirloomLevelCap;
+}
+
+// Heirloom gate: the quality bit is the authority (name matching is never used anywhere in the gear
+// path), plus what the class can actually equip. Deliberately no item-level ceiling (an heirloom's
+// item level is computed from the owner's level), no per-level power cap (heirlooms carry no Ascension
+// power spells) and no catalogue exclusion (heirloom vendors sit in the excluded event lists).
+bool AllowedHeirloom(Player* bot, ItemTemplate const* item)
+{
+    if (!bot || !item || !BotGearPolicy::IsHeirloomQuality(item->Quality))
+        return false;
+    if (item->Class != ITEM_CLASS_WEAPON && item->Class != ITEM_CLASS_ARMOR)
+        return false;
+    if (!BotGearPolicy::HeirloomFitsLevel(bot->GetLevel(), item->RequiredLevel) ||
+        item->HolidayId || item->Map || item->Area || BotAI::IsProfessionTool(item))
+        return false;
+    // Only the missing-display set comes from the catalogue; heirlooms do not depend on the rest of it.
+    LoadCatalogue();
+    if ((item->InventoryType == INVTYPE_HEAD || item->InventoryType == INVTYPE_SHOULDERS) &&
+        (!item->DisplayInfoID || missingEquipmentDisplays.count(item->DisplayInfoID)))
+        return false;
+    return bot->CanUseItem(item) == EQUIP_ERR_OK;
+}
+
 bool Allowed(Player* bot, ItemTemplate const* item)
 {
-    if (!bot || !AllowedAtLevel(bot->GetLevel(), item) || bot->CanUseItem(item) != EQUIP_ERR_OK)
+    if (!bot)
+        return false;
+    // A levelling bot wears heirlooms only: normal gear is never acceptable there, which is also what
+    // makes the repair pass strip the greens it may already have on (see RepairGear's final loop).
+    if (IsHeirloomOnlyLevel(bot->GetLevel()))
+        return AllowedHeirloom(bot, item);
+    if (!AllowedAtLevel(bot->GetLevel(), item) || bot->CanUseItem(item) != EQUIP_ERR_OK)
         return false;
     bool pvp = bot->InBattleground() || bot->InArena() || bot->GetPlayerSetting("coa.bot.gear", 0).value == 1;
     return !ItemPower(item, !pvp) || ItemPower(item, pvp);
