@@ -1105,7 +1105,9 @@ public:
     // addon, same reasoning as .botcmd setrole/checkrole for the role system.
     static bool HandleBotFollowCommand(ChatHandler* handler, ObjectGuid::LowType charLowGuid)
     {
-        BotAI::SetManualCommand(ObjectGuid::Create<HighGuid::Player>(charLowGuid), BotManualCommand::Follow);
+        Player* commander = handler && handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        BotAI::SetManualCommand(ObjectGuid::Create<HighGuid::Player>(charLowGuid), BotManualCommand::Follow,
+            ObjectGuid::Empty, commander ? commander->GetGUID() : ObjectGuid::Empty);
         if (handler)
             handler->PSendSysMessage("BotMgr: guid {} set to manual command Follow.", charLowGuid);
         return true;

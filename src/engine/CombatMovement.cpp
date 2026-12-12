@@ -34,6 +34,12 @@ namespace BotAI
                 return false;
         }
 
+        // Manual takeover (Follow/STAY/STOPATTACK): the player owns this bot's movement, so a
+        // stationary cast is deferred instead of cancelling the manual walk. Avoidance and the
+        // other autonomous owners keep their existing ForceStopOwner behavior below.
+        if (BotMovement::CurrentOwner(bot) == MoveOwner::Manual)
+            return false;
+
         // Begin stopping -- the movement flag doesn't clear until the stop is actually processed,
         // so the cast itself is deferred to whichever tick next observes !bot->isMoving().
         BotMovement::ForceStopOwner(bot, MoveOwner::Combat); // ADMINISTRATIVE FORCE — intentionally cancels any active Combat locomotion generation before cast

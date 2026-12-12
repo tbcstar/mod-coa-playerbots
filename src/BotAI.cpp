@@ -31,6 +31,7 @@
  */
 
 #include "BotAI.h"
+#include "BotManualTakeover.h"
 #include "pvp/PvpCheckPacer.h"
 #include "dungeon/DcNeverTargetRegistry.h"
 #include "dungeon/DungeonRoster.h"
@@ -236,6 +237,19 @@ struct BotAIState
     // Manual command from the bot-control addon -- see BotManualCommand's comment in BotAI.h.
     BotManualCommand manualCommand = BotManualCommand::None;
     ObjectGuid pullTargetGuid;
+
+    // Manual takeover window (BotManualTakeover.h): armed by Follow/Stay/STOPATTACK. While it
+    // is active the autonomous takeover paths (leader target, retaliation, solo grind,
+    // auto-pull) stand down and the player's verb drives the bot. manualFollowCommander is the
+    // player who issued the last Follow -- Follow tracks that player, not just the group
+    // leader, and survives a fight (unlike the automatic !IsInCombat() resume gate).
+    uint32 manualTakeoverUntilMs = 0;
+    ObjectGuid manualFollowCommander;
+
+    bool InManualTakeover(uint32 nowMs) const
+    {
+        return BotManualTakeover::Active(manualTakeoverUntilMs, nowMs);
+    }
 
     // See BotAI::SetSuspended's comment in BotAI.h.
     bool suspended = false;
@@ -2117,6 +2131,11 @@ bool IsCityOrSanctuary(Player const* bot)
 // tell a bot that is busy grinding from one whose scans keep coming up empty.
 bool TryGrindWhenSolo(Player* bot, uint32 diff, BotAIState& state)
 {
+    // A manual Follow/Hold/STOPATTACK owns the bot for its window: do not pick a fight it did
+    // not ask for (nor wander back toward a grind anchor).
+    if (state.InManualTakeover(getMSTime()))
+        return false;
+
     if (IsCityOrSanctuary(bot))
     {
         // Administrative release: do not grind inside city/sanctuary
@@ -3546,9 +3565,45 @@ void ClearActiveFollow(Player* bot)
     BotMovement::ForceStopOwner(bot, MoveOwner::Travel);
 }
 
+// Follows the player who issued the manual Follow verb (not just the group leader), with the
+// Manual movement owner so no autonomous layer below Combat can cancel it. Re-issued every
+// tick while the takeover window lasts, exactly like ResumeFollowingLeader does for the
+// automatic case; BotMovement::Follow is idempotent while the same generator is running.
+void ResumeManualFollow(Player* bot, BotAIState& state)
+{
+    if (!bot || state.manualFollowCommander.IsEmpty())
+        return;
+
+    // Same guard as ResumeFollowingLeader: issuing movement mid-cast would abort the cast.
+    if (BotMovement::GetPendingMountSpell(bot) || bot->IsNonMeleeSpellCast(false, false, /*skipAutorepeat=*/true))
+        return;
+
+    Player* commander = ObjectAccessor::FindPlayer(state.manualFollowCommander);
+    if (!commander || commander == bot || !commander->IsAlive() || commander->GetMap() != bot->GetMap())
+    {
+        // The commander left, died or changed map: stop walking; the window itself expires on
+        // its own and the normal leader-follow behavior resumes afterwards.
+        ClearActiveFollow(bot);
+        return;
+    }
+
+    BotMovement::Follow(bot, MoveOwner::Manual, commander, BotAI::ComputeFollowDistance(bot), BotAI::ComputeFollowAngle(bot));
+}
+
 void ResumeFollowingLeader(Player* bot, BotAIState& state)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::Follow);
+    // While the player's manual command owns the bot, idle-follow never takes over; a Follow
+    // tracks the commander instead (and is handled in UpdateOffensive's no-target branch, so
+    // it keeps working in combat).
+    if (state.InManualTakeover(getMSTime()))
+    {
+        if (!state.manualFollowCommander.IsEmpty())
+            ResumeManualFollow(bot, state);
+        else
+            ClearActiveFollow(bot);
+        return;
+    }
     if (CoaBotScheduling::Enabled())
     {
         uint32 now = getMSTime();
@@ -4649,8 +4704,9 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
     // Stay means "don't go looking for a fight" -- skip inheriting the leader's target, but
     // an existing victim (e.g. a Pull that just fired) and the attacker-retaliation fallback
     // below both still apply, since Stay is about not *initiating*, not about refusing to
-    // fight at all.
-    if (!target && state.manualCommand != BotManualCommand::Stay)
+    // fight at all. A manual takeover is stricter: the player owns the bot, so no automatic
+    // target acquisition at all.
+    if (!target && state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()))
         target = FindGroupCombatTarget(bot, bot->GetGroup());
 
     if (!target && bot->InBattleground())
@@ -4661,7 +4717,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
     // client behaves too: nothing auto-retaliates without an explicit attack action). Without
     // this, a bot with no group/leader (or whose leader isn't fighting) would just stand there
     // and take free hits from anything that aggroes it with no retaliation at all.
-    if (!target)
+    if (!target && !state.InManualTakeover(getMSTime()))
     {
         for (Unit* attacker : bot->getAttackers())
         {
@@ -4675,7 +4731,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
 
     // Comprehensive combat reference check: casters, channelers, and ranged enemies that do not
     // register in melee getAttackers() are captured directly from the unit's active CombatReferences.
-    if (!target && bot->IsInCombat())
+    if (!target && bot->IsInCombat() && !state.InManualTakeover(getMSTime()))
     {
         for (auto const& pair : bot->GetCombatManager().GetPvECombatRefs())
         {
@@ -4722,7 +4778,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
     // drop a boss for a loose add that barely tapped a full-HP DPS -- see ThreatEvaluator. Old
     // FindAllyThreatenedTarget kept as-is (item 23) in case this ever needs a plain fallback.
     bool threatOverride = false;
-    if (combatRole == BotRole::Tank && state.manualCommand != BotManualCommand::Stay)
+    if (combatRole == BotRole::Tank && state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()))
     {
         // ThreatDecision distinguishes "no real candidates at all" from "found candidates, none
         // warrant switching" (item 8, Phase 2 fixup) -- the plain first-match legacy fallback
@@ -4785,6 +4841,12 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
         if (activeOwner == MoveOwner::Avoidance && !state.flee.fleeing)
             BotMovement::ForceStopOwner(bot, MoveOwner::Avoidance);
 
+        // Manual Follow outranks the automatic idle-follow: it tracks the player who issued it
+        // and keeps walking even while a mob is still hitting the bot (the automatic resume
+        // below is deliberately gated on !IsInCombat()).
+        if (state.InManualTakeover(getMSTime()) && !state.manualFollowCommander.IsEmpty())
+            ResumeManualFollow(bot, state);
+
         if (!bot->IsInCombat())
         {
             if (TryProcessPendingLoot(bot, diff, state))
@@ -4797,7 +4859,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
             bool inEncounterGroup = bot->GetGroup() &&
                 WorldEncounterDirector::IsEncounterTemporaryGroup(bot->GetGroup()->GetGUID().GetCounter());
 
-            if (!bot->InBattleground() && !inEncounter)
+            if (!bot->InBattleground() && !inEncounter && !state.InManualTakeover(getMSTime()))
                 ResumeFollowingLeader(bot, state);
 
             // Ungrouped means no leader to fight alongside or follow -- ResumeFollowingLeader
@@ -4815,7 +4877,8 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
             // Bots owned by an active Dynamic Encounter (including members of a temporary encounter
             // group) always route through UpdateSoloWorld so WorldEncounterDirector maintains ownership.
             bool worldPartyLeader = bot->GetGroup() && WorldParties::IsLeader(bot->GetGUID());
-            if ((!bot->GetGroup() || worldPartyLeader || (inEncounter && inEncounterGroup)) && state.manualCommand != BotManualCommand::Stay)
+            if ((!bot->GetGroup() || worldPartyLeader || (inEncounter && inEncounterGroup)) && state.manualCommand != BotManualCommand::Stay
+                && !state.InManualTakeover(getMSTime()))
             {
                 if (inEncounter)
                 {
@@ -4844,7 +4907,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
                 // drops every claim it holds (movement, reserved mobs, area occupancy) until the
                 // bot is solo and free again.
                 WorldBrain::Suspend(bot, bot->GetGroup() ? SuspendReason::Grouped : SuspendReason::ManualCommand);
-                if (combatRole == BotRole::Tank && state.manualCommand != BotManualCommand::Stay)
+                if (combatRole == BotRole::Tank && state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()))
                     TryAutoPullInInstance(bot);
             }
         }
@@ -6938,7 +7001,7 @@ void ClearRoleOverride(ObjectGuid botGuid)
     }
 }
 
-void SetManualCommand(ObjectGuid botGuid, BotManualCommand command, ObjectGuid pullTarget)
+void SetManualCommand(ObjectGuid botGuid, BotManualCommand command, ObjectGuid pullTarget, ObjectGuid commander)
 {
     CoaBotPerf::MarkCommand(botGuid.GetRawValue());
     CoaBotScheduling::Notify(botGuid);
@@ -6947,6 +7010,14 @@ void SetManualCommand(ObjectGuid botGuid, BotManualCommand command, ObjectGuid p
     state.manualCommand = command;
     state.pullTargetGuid = (command == BotManualCommand::Pull) ? pullTarget : ObjectGuid::Empty;
 
+    // Follow and Stay (Hold) both hand the bot to the player for a bounded window. Pull is a
+    // one-shot engagement and deliberately does not arm the takeover: it is an order to fight.
+    if (command == BotManualCommand::Follow || command == BotManualCommand::Stay)
+    {
+        state.manualTakeoverUntilMs = BotManualTakeover::Arm(getMSTime());
+        state.manualFollowCommander = (command == BotManualCommand::Follow) ? commander : ObjectGuid::Empty;
+    }
+
     if (command == BotManualCommand::Follow)
     {
         state.followWaitingReaction = false;
@@ -6954,21 +7025,21 @@ void SetManualCommand(ObjectGuid botGuid, BotManualCommand command, ObjectGuid p
 
         if (Player* bot = ObjectAccessor::FindPlayer(botGuid))
         {
-            if (!bot->IsNonMeleeSpellCast(false))
+            // A Follow issued mid-fight must also break the bot off its current target: the
+            // takeover window suppresses *new* acquisition, AttackStop ends the old one.
+            bot->AttackStop();
+            BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
+
+            // Legacy callers (benchmarks, GM console) may not name a commander: fall back to
+            // the group leader, which is what Follow meant before it tracked the issuer.
+            if (state.manualFollowCommander.IsEmpty())
             {
                 if (Group* group = bot->GetGroup())
-                {
-                    if (Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
-                    {
-                        if (leader != bot && leader->GetMap() == bot->GetMap())
-                        {
-                            float followDist = BotAI::ComputeFollowDistance(bot);
-                            float followAngle = BotAI::ComputeFollowAngle(bot);
-                            BotMovement::Follow(bot, MoveOwner::Travel, leader, followDist, followAngle);
-                        }
-                    }
-                }
+                    state.manualFollowCommander = group->GetLeaderGUID();
             }
+
+            if (!bot->IsNonMeleeSpellCast(false))
+                ResumeManualFollow(bot, state);
         }
     }
     else if (command == BotManualCommand::Stay)
@@ -6983,9 +7054,24 @@ void StopAttack(ObjectGuid botGuid)
     BotAIState& state = states[botGuid];
     state.manualCommand = BotManualCommand::None;
     state.pullTargetGuid = ObjectGuid::Empty;
+    state.manualFollowCommander = ObjectGuid::Empty;
+    // STOPATTACK is a takeover too: nothing auto-acquires this bot for the window, so it does
+    // not simply re-attack the same mob on the next tick.
+    state.manualTakeoverUntilMs = BotManualTakeover::Arm(getMSTime());
 
     if (Player* bot = ObjectAccessor::FindPlayer(botGuid))
+    {
+        if (Unit* victim = bot->GetVictim())
+            IgnoreTargetFor(botGuid, victim->GetGUID(), BotManualTakeover::WindowMs);
+
+        BotMovement::ForceStopOwner(bot, MoveOwner::Manual);
+        BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
         bot->AttackStop();
+
+        // Forget the combat bookkeeping so the loot/grind layers do not chase the old fight.
+        state.lastCombatTargetGuid = ObjectGuid::Empty;
+        state.hasGrindAnchor = false;
+    }
 }
 
 void SetSuspended(ObjectGuid botGuid, bool suspended)

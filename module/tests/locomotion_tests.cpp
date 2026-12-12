@@ -38,6 +38,7 @@
 #include "stub/MotionMaster.h"
 #include "stub/ObjectGuid.h"
 #include "BotFollowGuards.h"
+#include "BotManualTakeover.h"
 #include "BotMovementPrimitives.h"
 #include "BotMovementStateStore.h"
 
@@ -119,6 +120,35 @@ static void TestLocomotionToken()
 }
 
 // ============================================================================
+// Manual takeover window (FOLLOW / STAY / STOPATTACK) -- BotManualTakeover.h
+// ============================================================================
+static void TestManualTakeoverWindow()
+{
+    using namespace BotManualTakeover;
+
+    // Never armed: inactive at any time, including t=0.
+    CHECK(!Active(0, 0));
+    CHECK(!Active(0, 123456));
+
+    // One manual verb arms exactly WindowMs. Expiry is inclusive: at untilMs the window is over,
+    // so a stop command never suppresses behavior for one extra tick.
+    uint32_t const armedAt = 1000;
+    uint32_t const until = Arm(armedAt);
+    CHECK(until == armedAt + WindowMs);
+    CHECK(Active(until, armedAt));
+    CHECK(Active(until, armedAt + WindowMs - 1));
+    CHECK(!Active(until, armedAt + WindowMs));
+    CHECK(!Active(until, armedAt + WindowMs + 1));
+
+    // getMSTime() wrap: the remaining time stays positive across the 32-bit boundary.
+    uint32_t const nearWrap = 0xFFFFFF00u;
+    uint32_t const wrapped = Arm(nearWrap);
+    CHECK(Active(wrapped, nearWrap + 10));
+    CHECK(Active(wrapped, wrapped - 1));
+    CHECK(!Active(wrapped, wrapped));
+}
+
+// ============================================================================
 // Test 2: Priority Arbitration via production LocomotionArbiter
 // ============================================================================
 static void TestPriorityArbitration()
@@ -130,6 +160,15 @@ static void TestPriorityArbitration()
     CHECK(LocomotionArbiter::PriorityOf(MoveOwner::Travel) > LocomotionArbiter::PriorityOf(MoveOwner::Gather));
     CHECK(LocomotionArbiter::PriorityOf(MoveOwner::Gather) > LocomotionArbiter::PriorityOf(MoveOwner::Ambient));
     CHECK(LocomotionArbiter::PriorityOf(MoveOwner::Ambient) > LocomotionArbiter::PriorityOf(MoveOwner::None));
+
+    // Manual takeover: above Combat, below Avoidance (a fleeing bot still flees), and it can
+    // only be displaced by a strictly higher owner.
+    CHECK(LocomotionArbiter::PriorityOf(MoveOwner::Manual) > LocomotionArbiter::PriorityOf(MoveOwner::Combat));
+    CHECK(LocomotionArbiter::PriorityOf(MoveOwner::Avoidance) > LocomotionArbiter::PriorityOf(MoveOwner::Manual));
+    CHECK(std::string(MoveOwnerName(MoveOwner::Manual)) == "Manual");
+    CHECK(LocomotionArbiter::CanClaim(MoveOwner::Combat, MoveOwner::Manual, false));
+    CHECK(!LocomotionArbiter::CanClaim(MoveOwner::Manual, MoveOwner::Combat, false));
+    CHECK(LocomotionArbiter::CanClaim(MoveOwner::Manual, MoveOwner::Manual, false));
 
     // Controlled motion blocks all claims
     CHECK(!LocomotionArbiter::CanClaim(MoveOwner::None, MoveOwner::Combat, true));
@@ -2581,6 +2620,7 @@ int main()
 
     TestLocomotionToken();
     TestPriorityArbitration();
+    TestManualTakeoverWindow();
     TestStaleNavigateArrivalSuperseded();
     TestTransactionalMoveToOwnerPreservation();
     TestDispatchGateSerialization();

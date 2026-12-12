@@ -39,7 +39,10 @@ enum class MoveOwner : uint8
     AutoDungeon = 10,
     Battleground = 11,
     Combat = 12,
-    Avoidance = 13,
+    // A player's FOLLOW/STAY/STOPATTACK takes the bot's locomotion away from the autonomous
+    // layers for a short window: above Combat, below Avoidance (a fleeing bot still flees).
+    Manual = 13,
+    Avoidance = 14,
     Count
 };
 
@@ -60,6 +63,7 @@ inline char const* MoveOwnerName(MoveOwner owner)
         case MoveOwner::AutoDungeon:  return "AutoDungeon";
         case MoveOwner::Battleground: return "Battleground";
         case MoveOwner::Combat:       return "Combat";
+        case MoveOwner::Manual:       return "Manual";
         case MoveOwner::Avoidance:    return "Avoidance";
         default:                      return "Unknown";
     }
@@ -683,6 +687,7 @@ public:
         switch (owner)
         {
             case MoveOwner::Avoidance:    return 120;
+            case MoveOwner::Manual:       return 115;
             case MoveOwner::Combat:       return 110;
             case MoveOwner::Battleground: return 100;
             case MoveOwner::AutoDungeon:  return 90;

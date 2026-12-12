@@ -715,7 +715,7 @@ void HandleCoaBotMessage(Player* commander, std::string const& body)
         parts.size() >= 3 ? " arg='" : "", parts.size() >= 3 ? parts[2] + "'" : "");
 
     if (verb == "FOLLOW")
-        BotAI::SetManualCommand(bot->GetGUID(), BotManualCommand::Follow);
+        BotAI::SetManualCommand(bot->GetGUID(), BotManualCommand::Follow, ObjectGuid::Empty, commander->GetGUID());
     else if (verb == "STAY")
         BotAI::SetManualCommand(bot->GetGUID(), BotManualCommand::Stay);
     else if (verb == "PULL")
