@@ -3997,6 +3997,16 @@ void BotMgr::Update(uint32 diff)
         for (WorldSession* session : _botSessions)
             SyncCompanionGroupLevel(session->GetPlayer());
     }
+
+    // Diagnosis-only telemetry (no behavior change): one counter line a minute while a
+    // controlled 60 s group fight runs; the tester greps "BOT-COUNTERS".
+    static uint32 counterLogTimer = 0;
+    counterLogTimer += diff;
+    if (counterLogTimer >= 60000)
+    {
+        counterLogTimer = 0;
+        LOG_INFO("module.coa-playerbots", "{}", BotAI::CombatCounterLine());
+    }
     UpdateCompanionResurrects(diff);
     LazyUpdate(diff);
     ProcessKillEvents();

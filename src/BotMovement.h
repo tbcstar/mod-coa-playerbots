@@ -26,6 +26,17 @@ struct MovementStats
     uint64 sharedNoPathHits = 0; // Cross-bot shared no-path cache short-circuits
     uint64 legSwitchbacksHandled = 0; // Route-aware leg progress ticks that deferred false stall
     uint64 verticalRejections = 0; // 2D arrivals rejected due to vertical floor separation
+    // Chase/Follow admission counters: why a combat/formation move was (not) issued.
+    uint64 chaseCalls = 0;
+    uint64 chaseGuardRejections = 0;   // IsFollowableTarget false (world/alive/map)
+    uint64 chaseExternalRejections = 0; // IsExternallyControlled
+    uint64 chaseClaimRejections = 0;   // arbitration refused the owner
+    uint64 chaseIssued = 0;
+    uint64 followCalls = 0;
+    uint64 followGuardRejections = 0;
+    uint64 followExternalRejections = 0;
+    uint64 followClaimRejections = 0;
+    uint64 followIssued = 0;
 };
 
 namespace BotMovement

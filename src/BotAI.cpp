@@ -3674,9 +3674,17 @@ void ResumeFollowingLeader(Player* bot, BotAIState& state)
 // Lowest-health-percent group member (bot included), below a "worth healing" threshold --
 // avoids a healer bot compulsively topping off everyone at 99% the instant a HoT ticks.
 // Solo (no group): only ever considers the bot itself.
+// Diagnosis-only telemetry for the heal-target selection path (see FindHealTarget).
+static std::mutex s_healTargetMutex;
+static std::unordered_map<ObjectGuid, ObjectGuid> s_lastHealTarget;
+static std::atomic<uint64> s_healTargetCalls{0};
+static std::atomic<uint64> s_healTargetSwitches{0};
+
 Player* FindHealTarget(Player* bot)
 {
     constexpr float HEAL_THRESHOLD_PCT = 95.0f;
+
+    s_healTargetCalls.fetch_add(1, std::memory_order_relaxed);
 
     Player* best = nullptr;
     float bestPct = HEAL_THRESHOLD_PCT;
@@ -3700,6 +3708,19 @@ Player* FindHealTarget(Player* bot)
     if (Group* group = bot->GetGroup())
         for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
             consider(itr->GetSource());
+
+    {
+        // Diagnosis-only: how often does the "lowest-HP member" choice flip while a healer is
+        // chasing it? A flip means the healer turns around mid-run (no movement toward either).
+        std::lock_guard<std::mutex> lock(s_healTargetMutex);
+        ObjectGuid const chosen = best ? best->GetGUID() : ObjectGuid::Empty;
+        ObjectGuid& last = s_lastHealTarget[bot->GetGUID()];
+        if (last != chosen)
+        {
+            last = chosen;
+            s_healTargetSwitches.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
 
     return best;
 }
@@ -6056,6 +6077,11 @@ std::unordered_map<ObjectGuid, WorldPvpState>& WorldPvpStates()
     return states;
 }
 
+// Proof counter for the PvE-mode rule: a candidate is rejected because its PvP flag is off.
+// Logged at most once per 30 s so an operator can see the rule working without log spam.
+uint32 s_pvpOffRejectCount = 0;
+uint32 s_pvpOffRejectLastLogMs = 0;
+
 bool IsWorldPvpPlayerTarget(Player* bot, Player* other, bool checkLos = true)
 {
     if (!other || other == bot || !other->IsAlive() || !other->IsInWorld())
@@ -6063,7 +6089,23 @@ bool IsWorldPvpPlayerTarget(Player* bot, Player* other, bool checkLos = true)
     if (other->IsBot())
         return false;
     if (!bot->IsPvP() || !other->IsPvP())
+    {
+        if (bot->IsPvP() && !other->IsPvP())
+        {
+            ++s_pvpOffRejectCount;
+            uint32 const now = getMSTime();
+            if (s_pvpOffRejectLastLogMs == 0 || now - s_pvpOffRejectLastLogMs >= 30000)
+            {
+                LOG_INFO("module.coa-playerbots",
+                    "BotPvp: {} candidate player(s) rejected because their PvP flag is off in the last {} ms.",
+                    s_pvpOffRejectCount,
+                    s_pvpOffRejectLastLogMs == 0 ? now : (now - s_pvpOffRejectLastLogMs));
+                s_pvpOffRejectCount = 0;
+                s_pvpOffRejectLastLogMs = now;
+            }
+        }
         return false;
+    }
     if (!bot->IsInMap(other) || !bot->InSamePhase(other))
         return false;
     // The selection pass may skip the ray and let the final winner pay it once.
@@ -7286,5 +7328,25 @@ void EnqueuePendingLoot(Player* player, ObjectGuid creatureGuid)
             }
         }
     }
+}
+
+std::string CombatCounterLine()
+{
+    MovementStats const m = BotMovement::Stats();
+    HealerCountersSnapshot const h = HealerEngine::CounterSnapshot();
+    std::string out = Acore::StringFormat(
+        "BOT-COUNTERS mv chase(call={} guard={} ext={} claim={} issued={} idem={}) follow(call={} guard={} ext={} claim={} issued={})",
+        m.chaseCalls, m.chaseGuardRejections, m.chaseExternalRejections, m.chaseClaimRejections, m.chaseIssued,
+        m.redundantSkipped, m.followCalls, m.followGuardRejections, m.followExternalRejections,
+        m.followClaimRejections, m.followIssued);
+    out += Acore::StringFormat(
+        " | heal attempts={} gate={} casting={} noactGate={} noact={} readyReject={} castIssued={} ok={} fail={} "
+        "healCasts={} eff={} over={} targetCalls={} targetSwitches={}",
+        h.attempts, h.reactionGateBusy, h.castingHeld, h.noActionRetryGate, h.noAction, h.readyToCastRejected,
+        h.castIssued, h.castOk, h.castFailed, h.healCasts, h.healEffective, h.healOverheal,
+        s_healTargetCalls.load(std::memory_order_relaxed), s_healTargetSwitches.load(std::memory_order_relaxed));
+    for (auto const& [reason, count] : h.failReasons)
+        out += Acore::StringFormat(" fail[{}]={}", reason, count);
+    return out;
 }
 }

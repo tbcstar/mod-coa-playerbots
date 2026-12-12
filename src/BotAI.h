@@ -12,6 +12,7 @@
 
 #include "Define.h"
 #include "ObjectGuid.h"
+#include <string>
 
 class ChatHandler;
 class Player;
@@ -225,6 +226,11 @@ namespace BotAI
     // Takes everything in a loot window the bot has open -- regular items and this bot's
     // quest-only drops -- through the same autostore handler a client's loot clicks reach.
     void TakeAllLoot(Player* bot, Loot& loot);
+
+    // Diagnosis-only telemetry (no behavior change): one line with the movement admission
+    // counters, healer engine counters and heal-target switch counts. Logged once a minute by
+    // BotMgr::Update while a controlled 60 s group fight runs on the test server.
+    std::string CombatCounterLine();
 }
 
 #endif // COA_PLAYERBOTS_BOT_AI_H

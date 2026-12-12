@@ -81,35 +81,20 @@ namespace
         return true;
     }
 
-    bool EnsureCanAttack(EncounterInstance const& inst, Player* bot, Player* target)
+    // PvP encounters follow the engine rule only: a target that has not opted into PvP
+    // (IsPvP()/WarMode) is never attacked, and the encounter never sets another player's flag.
+    bool EnsureCanAttack(EncounterInstance const& /*inst*/, Player* bot, Player* target)
     {
-        if (inst.isForcedTest && target->IsGameMaster())
-            return true;
-        if (bot->IsValidAttackTarget(target))
-            return true;
-        if (inst.isForcedTest)
-        {
-            bot->SetPvP(true);
-            target->SetPvP(true);
-            if (target->IsGameMaster() || bot->IsValidAttackTarget(target))
-                return true;
-        }
-        return false;
+        if (!bot || !target)
+            return false;
+        return bot->IsValidAttackTarget(target);
     }
 
-    bool EnsureCanAttackBots(EncounterInstance const& inst, Player* botA, Player* botB)
+    bool EnsureCanAttackBots(EncounterInstance const& /*inst*/, Player* botA, Player* botB)
     {
         if (!botA || !botB || botA->GetTeamId() == botB->GetTeamId())
             return false;
-        if (botA->IsValidAttackTarget(botB))
-            return true;
-        if (inst.isForcedTest)
-        {
-            botA->SetPvP(true);
-            botB->SetPvP(true);
-            return botA->IsValidAttackTarget(botB);
-        }
-        return false;
+        return botA->IsValidAttackTarget(botB);
     }
 }
 

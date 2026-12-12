@@ -75,6 +75,16 @@ namespace
         std::atomic<uint64> sharedNoPathHits{0};
         std::atomic<uint64> legSwitchbacksHandled{0};
         std::atomic<uint64> verticalRejections{0};
+        std::atomic<uint64> chaseCalls{0};
+        std::atomic<uint64> chaseGuardRejections{0};
+        std::atomic<uint64> chaseExternalRejections{0};
+        std::atomic<uint64> chaseClaimRejections{0};
+        std::atomic<uint64> chaseIssued{0};
+        std::atomic<uint64> followCalls{0};
+        std::atomic<uint64> followGuardRejections{0};
+        std::atomic<uint64> followExternalRejections{0};
+        std::atomic<uint64> followClaimRejections{0};
+        std::atomic<uint64> followIssued{0};
 
         MovementStats Snapshot() const
         {
@@ -93,6 +103,16 @@ namespace
             s.sharedNoPathHits = sharedNoPathHits.load(std::memory_order_relaxed);
             s.legSwitchbacksHandled = legSwitchbacksHandled.load(std::memory_order_relaxed);
             s.verticalRejections = verticalRejections.load(std::memory_order_relaxed);
+            s.chaseCalls = chaseCalls.load(std::memory_order_relaxed);
+            s.chaseGuardRejections = chaseGuardRejections.load(std::memory_order_relaxed);
+            s.chaseExternalRejections = chaseExternalRejections.load(std::memory_order_relaxed);
+            s.chaseClaimRejections = chaseClaimRejections.load(std::memory_order_relaxed);
+            s.chaseIssued = chaseIssued.load(std::memory_order_relaxed);
+            s.followCalls = followCalls.load(std::memory_order_relaxed);
+            s.followGuardRejections = followGuardRejections.load(std::memory_order_relaxed);
+            s.followExternalRejections = followExternalRejections.load(std::memory_order_relaxed);
+            s.followClaimRejections = followClaimRejections.load(std::memory_order_relaxed);
+            s.followIssued = followIssued.load(std::memory_order_relaxed);
             return s;
         }
     };
@@ -1698,11 +1718,19 @@ namespace BotMovement
         if (!bot || !target || !bot->IsInWorld() || !bot->IsAlive())
             return {};
 
+        _stats.followCalls.fetch_add(1, std::memory_order_relaxed);
+
         if (!BotFollowGuards::IsFollowableTarget(target->IsInWorld(), target->IsAlive(), target->GetMapId(), bot->GetMapId()))
+        {
+            _stats.followGuardRejections.fetch_add(1, std::memory_order_relaxed);
             return {};
+        }
 
         if (IsExternallyControlled(bot))
+        {
+            _stats.followExternalRejections.fetch_add(1, std::memory_order_relaxed);
             return {};
+        }
 
         std::lock_guard<std::mutex> dispatchLock(LocomotionStateStore::GetDispatchGate(bot->GetGUID()));
         LocomotionShard& shard = LocomotionStateStore::GetShard(bot->GetGUID());
@@ -1712,7 +1740,10 @@ namespace BotMovement
             std::lock_guard<std::mutex> lock(shard.mutex);
 
             if (!LocomotionStateStore::CanClaimLocked(shard, bot->GetGUID(), owner, false))
+            {
+                _stats.followClaimRejections.fetch_add(1, std::memory_order_relaxed);
                 return {};
+            }
 
             LocomotionStateStore::AdvanceIntentEpochLocked(shard, bot->GetGUID(), owner);
 
@@ -1747,6 +1778,7 @@ namespace BotMovement
         ClearAuthorizedMovement(bot);
         bot->GetMotionMaster()->MoveFollow(target, dist, angle);
         _stats.issued.fetch_add(1, std::memory_order_relaxed);
+        _stats.followIssued.fetch_add(1, std::memory_order_relaxed);
 
         return token;
     }
@@ -1756,11 +1788,19 @@ namespace BotMovement
         if (!bot || !target || !bot->IsInWorld() || !bot->IsAlive())
             return {};
 
+        _stats.chaseCalls.fetch_add(1, std::memory_order_relaxed);
+
         if (!BotFollowGuards::IsFollowableTarget(target->IsInWorld(), target->IsAlive(), target->GetMapId(), bot->GetMapId()))
+        {
+            _stats.chaseGuardRejections.fetch_add(1, std::memory_order_relaxed);
             return {};
+        }
 
         if (IsExternallyControlled(bot))
+        {
+            _stats.chaseExternalRejections.fetch_add(1, std::memory_order_relaxed);
             return {};
+        }
 
         std::lock_guard<std::mutex> dispatchLock(LocomotionStateStore::GetDispatchGate(bot->GetGUID()));
         LocomotionShard& shard = LocomotionStateStore::GetShard(bot->GetGUID());
@@ -1770,7 +1810,10 @@ namespace BotMovement
             std::lock_guard<std::mutex> lock(shard.mutex);
 
             if (!LocomotionStateStore::CanClaimLocked(shard, bot->GetGUID(), owner, false))
+            {
+                _stats.chaseClaimRejections.fetch_add(1, std::memory_order_relaxed);
                 return {};
+            }
 
             LocomotionStateStore::AdvanceIntentEpochLocked(shard, bot->GetGUID(), owner);
 
@@ -1821,6 +1864,7 @@ namespace BotMovement
         }
 
         _stats.issued.fetch_add(1, std::memory_order_relaxed);
+        _stats.chaseIssued.fetch_add(1, std::memory_order_relaxed);
         return token;
     }
 

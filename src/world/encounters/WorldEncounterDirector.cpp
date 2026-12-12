@@ -853,6 +853,15 @@ namespace
             return false;
         }
 
+        // PvE-mode players are never pulled into a hostile encounter: the target must have
+        // opted into PvP itself (IsPvP() is the engine flag, which WarMode already sets through
+        // AscensionRulesets::SyncRulesetPvP). Do not flag the player or the bot here.
+        if (IsHostilePlayerEncounter(type) && !targetPlayer->IsPvP())
+        {
+            outReason = "Target is not PvP-flagged";
+            return false;
+        }
+
         TargetPlayerSnapshot playerSnap = BuildTargetPlayerSnapshot(targetPlayer);
         if (!bypassBudgetAndCooldown)
         {
@@ -1177,11 +1186,6 @@ namespace
         }
 
         EncounterParticipant leadPart = MakeParticipant(bestBot, role, nowMs);
-        if (IsHostilePlayerEncounter(type) && bypassBudgetAndCooldown)
-        {
-            bestBot->SetPvP(true);
-            targetPlayer->SetPvP(true);
-        }
         inst.participants.push_back(leadPart);
 
         // Bounty Hunter supports 1-2 coordinated hunters when a second eligible opposing bot is nearby
@@ -1191,8 +1195,6 @@ namespace
         {
             _memory.RecordEncounterConflict(secondBestBot->GetGUID(), playerSnap.guid, cfg, nowMs);
             EncounterParticipant secPart = MakeParticipant(secondBestBot, role, nowMs);
-            if (bypassBudgetAndCooldown)
-                secondBestBot->SetPvP(true);
             inst.participants.push_back(secPart);
         }
 
@@ -1506,8 +1508,6 @@ namespace
                 hunter->TeleportTo(mapId, hunterX, hunterY, hunterZ, aOri);
                 sBotMgr->QueueTeleportAck(hunter->GetSession());
 
-                hunter->SetPvP(true);
-                prey->SetPvP(true);
                 initialDistance = Dist2D(hunterX, hunterY, preyX, preyY);
             }
             else
