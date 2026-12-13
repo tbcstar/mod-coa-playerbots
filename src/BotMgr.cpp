@@ -31,6 +31,8 @@
 #include "engine/SpellResolver.h"
 #include "BotZoneProgression.h"
 #include "WorldBrain.h"
+#include "world/WorldParties.h"
+#include "world/WorldReservations.h"
 #include "world/encounters/WorldEncounterDirector.h"
 #include "ClassSpecRoles.h"
 #include "CellImpl.h"
@@ -1133,6 +1135,39 @@ void BotMgr::QueueTeleportAck(WorldSession* session)
 void BotMgr::QueueBotGroupLeave(ObjectGuid botGuid)
 {
     _pendingGroupLeaves.push_back(botGuid);
+}
+
+void BotMgr::ReleaseBotToPool(Player* bot, char const* reason)
+{
+    if (!bot || !bot->IsInWorld())
+        return;
+
+    ObjectGuid const guid = bot->GetGUID();
+
+    // Drop everything the party owned on this bot's behalf: its encounter slot, its standing in a
+    // party roster and the world reservations that keep a hub or a spot in a dungeon to itself.
+    WorldEncounterDirector::ForgetBot(guid);
+    WorldParties::Forget(guid);
+    WorldReservations::ReleaseAll(guid);
+    WorldBrain::Forget(guid);
+
+    bot->SetGroupInvite(nullptr);
+
+    Map const* map = bot->GetMap();
+    if (map && map->IsDungeon())
+    {
+        // A bot still inside an instance has no open-world work to return to, so it is moved to its
+        // homebind. It waits for the map change when it is busy, and the next tick tries again.
+        if (bot->IsAlive() && !bot->IsInCombat() && !bot->IsBeingTeleported() && bot->m_homebindMapId)
+        {
+            bot->TeleportTo(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ, bot->GetOrientation());
+            QueueTeleportAck(bot->GetSession());
+        }
+    }
+    else if (bot->IsAlive() && !bot->IsInCombat())
+        BotZoneProgression::RelocateBot(bot, false);
+
+    LOG_INFO("module.coa-playerbots", "BotMgr: '{}' returned to the available pool ({}).", bot->GetName(), reason);
 }
 
 Player* BotMgr::FindBotPlayer(ObjectGuid::LowType charLowGuid) const
@@ -4155,11 +4190,12 @@ void BotMgr::Update(uint32 diff)
             _pendingTeleportAck.push_back(session);
     }
 
-    // See QueueBotGroupLeave/the new GroupScript hook -- a real player leaving/being removed
-    // from a group with no other real player left in it means the remaining bots have no one
-    // left to command, so send each one through the same real "leave party" call a client's own
-    // button triggers (Player::RemoveFromGroup), letting them fall back to their normal
-    // idle/solo behavior (TryGrindWhenSolo etc.) instead of standing around in a bot-only group.
+    // See QueueBotGroupLeave and the GroupScript hook -- a real player leaving/being removed from
+    // a group with no other real player left in it, or a group disbanding, means the remaining
+    // bots have no one left to command. Each one goes through the real "leave party" call a
+    // client's own button triggers (Player::RemoveFromGroup) and then back to the available pool:
+    // its encounter/party/reservation state is released, and one left inside an instance is
+    // teleported out, so the next party that asks for a companion gets a bot in the world.
     if (!_pendingGroupLeaves.empty())
     {
         std::vector<ObjectGuid> due;
@@ -4167,10 +4203,15 @@ void BotMgr::Update(uint32 diff)
         for (ObjectGuid botGuid : due)
         {
             Player* bot = FindBotPlayer(botGuid.GetCounter());
-            if (bot && !CoaTraining::Owns(bot->GetGUID()) && bot->GetGroup())
+            if (bot && !CoaTraining::Owns(bot->GetGUID()))
             {
-                LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' leaving its group -- no real player left in it.", bot->GetName());
-                bot->RemoveFromGroup(GROUP_REMOVEMETHOD_LEAVE);
+                if (bot->GetGroup())
+                {
+                    LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' leaving its group -- no real player left in it.", bot->GetName());
+                    bot->RemoveFromGroup(GROUP_REMOVEMETHOD_LEAVE);
+                }
+
+                ReleaseBotToPool(bot, "party ended");
             }
         }
     }
@@ -4630,8 +4671,16 @@ public:
     // A disbanded group's shared combat snapshot (interrupt assignments) would otherwise wait for the idle sweep.
     void OnDisband(Group* group) override
     {
-        if (group)
-            BotAI::GroupDirector::ForgetGroup(group->GetGUID());
+        if (!group)
+            return;
+
+        BotAI::GroupDirector::ForgetGroup(group->GetGUID());
+
+        // A disbanded party leaves its bots with nothing to do: hand each one back to the available
+        // pool, so the next group that asks for a companion gets a bot standing in the world again.
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+                sBotMgr->QueueBotGroupLeave(slot.guid);
     }
 
     void OnRemoveMember(Group* group, ObjectGuid guid, RemoveMethod /*method*/, ObjectGuid /*kicker*/, char const* /*reason*/) override

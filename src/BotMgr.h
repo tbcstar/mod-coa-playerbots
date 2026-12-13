@@ -492,6 +492,11 @@ public:
     // in this file.
     void QueueBotGroupLeave(ObjectGuid botGuid);
 
+    // A bot that just left a player's party (or whose party ended) goes back to the open-world pool:
+    // its encounter/party/reservation state is released, and one left behind inside an instance is
+    // teleported out, so the next party that asks for it gets a bot standing in the world again.
+    void ReleaseBotToPool(Player* bot, char const* reason);
+
 private:
     BotMgr() = default;
 
