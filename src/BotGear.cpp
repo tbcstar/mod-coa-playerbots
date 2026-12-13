@@ -224,6 +224,26 @@ bool AllowedHeirloom(Player* bot, ItemTemplate const* item)
     return bot->CanUseItem(item) == EQUIP_ERR_OK;
 }
 
+void EnsureProficiency(Player* bot, ItemTemplate const* item)
+{
+    if (!bot || !item)
+        return;
+
+    uint32 const skill = item->GetSkill();
+    if (!skill || bot->HasSkill(skill))
+        return;
+
+    // Bot sessions are cloned character rows: they never run character creation, and the test realm's
+    // playercreateinfo_skills has no row for a custom CoA class, so the race/class default skill rows are
+    // absent. Without them Player::CanUseItem(Item*) refuses armour and weapons that both the item
+    // template and the class tier already allow. Grant exactly the proficiency of the item being worn,
+    // like a GM handing over gear, instead of declaring the whole proficiency check optional.
+    bot->SetSkill(skill, 1, 1, 1);
+
+    LOG_DEBUG("module.coa-playerbots.gear", "'{}' gained proficiency {} for entry {}.",
+        bot->GetName(), skill, item->ItemId);
+}
+
 bool Allowed(Player* bot, ItemTemplate const* item)
 {
     if (!bot)

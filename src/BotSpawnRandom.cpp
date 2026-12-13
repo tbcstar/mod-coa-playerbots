@@ -2011,7 +2011,7 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
     }
 
     if (slot <= EQUIPMENT_SLOT_HANDS && !bestItem)
-        LOG_INFO("module.coa-playerbots.gear",
+        LOG_DEBUG("module.coa-playerbots.gear",
             "T1 reject slot {} candidates {} accept {} pref {} equip {} kit {} best 0",
             uint32(slot), candidates.size(), rejAccept, rejPref, rejEquip, rejKit);
 
@@ -2027,7 +2027,10 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
             else if (!BotGear::PreserveSlot(bot, slot))
                 return false;
         }
-        return bot->StoreNewItemInBestSlots(bestItem, 1);
+        if (ItemTemplate const* chosen = sObjectMgr->GetItemTemplate(bestItem))
+        BotGear::EnsureProficiency(bot, chosen);
+
+    return bot->StoreNewItemInBestSlots(bestItem, 1);
     }
     return false;
 }
