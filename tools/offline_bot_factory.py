@@ -607,6 +607,8 @@ def main() -> None:
         ap.add_argument("--out", default=None, help="Write the generated SQL here instead of a temp file (kept for inspection).")
         ap.add_argument("--dry-run", action="store_true", help="Generate and print a summary, write no SQL, touch no DB.")
         ap.add_argument("--seed", type=int, default=None)
+        ap.add_argument("--exclude-class", default="16",
+                        help="Comma-separated class ids never to generate (default: 16, Stormbringer).")
         args = ap.parse_args()
 
     rng = random.Random(args.seed)
@@ -650,7 +652,16 @@ def main() -> None:
     account_pool_iter = iter(pool)
     current_account = next(account_pool_iter, None)
 
-    class_ids = sorted(roster.keys())
+    excluded_classes = {
+        int(token.strip().strip('"\''))
+        for token in str(getattr(args, "exclude_class", "16") or "").split(",")
+        if token.strip().strip('"\'').isdigit()
+    }
+    class_ids = [c for c in sorted(roster.keys()) if c not in excluded_classes]
+    if not class_ids:
+        raise SystemExit(f"Every template class is excluded (excluded: {sorted(excluded_classes)}). Aborting.")
+    if excluded_classes:
+        print(f"Excluding class id(s) {sorted(excluded_classes)} from generation.")
     created = 0
     class_counts: dict[int, int] = {c: 0 for c in class_ids}
     level_counts: dict[int, int] = {}

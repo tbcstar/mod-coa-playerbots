@@ -69,6 +69,47 @@
 #include <utility>
 #include <vector>
 
+// Classes excluded from every bot spawning path (AiPlayerbot.ExcludedBotClasses and
+// CoaBots.ExcludedBotClasses, comma separated). Parsed the same way as the race list so both
+// spellings work; an empty list excludes nothing.
+static std::unordered_set<uint8> GetExcludedBotClasses()
+{
+    std::string excludedStr = sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", "")
+        + "," + sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", "");
+
+    std::unordered_set<uint8> excluded;
+    std::stringstream ss(excludedStr);
+    std::string token;
+    while (std::getline(ss, token, ','))
+    {
+        size_t start = token.find_first_not_of(" \t\r\n\"'");
+        size_t end = token.find_last_not_of(" \t\r\n\"'");
+        if (start == std::string::npos || end == std::string::npos)
+            continue;
+
+        std::string clean = token.substr(start, end - start + 1);
+        if (clean.empty())
+            continue;
+
+        try
+        {
+            size_t consumed = 0;
+            unsigned long classId = std::stoul(clean, &consumed);
+            if (consumed == clean.size() && classId > 0 && classId <= 255)
+                excluded.insert(static_cast<uint8>(classId));
+        }
+        catch (...) {}
+    }
+
+    return excluded;
+}
+
+static bool IsBotClassExcluded(uint8 classId)
+{
+    return GetExcludedBotClasses().count(classId) != 0;
+}
+
+
 namespace BotSpawn
 {
 bool IsValidBuildUuid(std::string const& id)
@@ -184,6 +225,11 @@ bool ValidateCustomSpawnParams(uint32 count, uint8 level, uint8 forcedClassId, u
         if (forcedClassId != 0 && (forcedClassId < 12 || forcedClassId > 32))
         {
             errorOut = Acore::StringFormat("class {} is not valid on Conquest of Azeroth realm (only custom classes 12..32 allowed)", uint32(forcedClassId));
+            return false;
+        }
+        if (forcedClassId != 0 && IsBotClassExcluded(forcedClassId))
+        {
+            errorOut = Acore::StringFormat("class {} is excluded from bot spawning by CoaBots.ExcludedBotClasses", uint32(forcedClassId));
             return false;
         }
         if (forcedSpec != 0 && forcedClassId != 0)
@@ -391,6 +437,8 @@ struct RebornExtraSpell
 
 #include "RebornExtraSpells.inc"
 }
+
+
 
 uint32 LearnRebornExtraSpells(Player* bot)
 {
@@ -859,8 +907,10 @@ std::unordered_map<uint8, ClassTemplates> BuildClassTemplateRoster(bool allowTem
     else // CoA
     {
         classFilter = "class BETWEEN 12 AND 32";
+        std::unordered_set<uint8> excludedClasses = GetExcludedBotClasses();
         for (uint8 c = 12; c <= 32; ++c)
-            requiredClasses.push_back(c);
+            if (!excludedClasses.count(c))
+                requiredClasses.push_back(c);
     }
 
     uint8 serverMaxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
@@ -1550,9 +1600,11 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
     // one faction, could never be played by the other.
     size_t wantedTeam = Player::TeamIdForRace(race) == TEAM_ALLIANCE ? 0 : 1;
     std::vector<uint8> availableClasses;
+    std::unordered_set<uint8> excludedClasses = GetExcludedBotClasses();
     availableClasses.reserve(templateRoster.size());
     for (auto const& [classId, tmpl] : templateRoster)
-        if (tmpl.byTeam[wantedTeam].guid || (level && tmpl.byTeam[1 - wantedTeam].guid))
+        if (!excludedClasses.count(classId)
+            && (tmpl.byTeam[wantedTeam].guid || (level && tmpl.byTeam[1 - wantedTeam].guid)))
             availableClasses.push_back(classId);
 
     if (availableClasses.empty())
@@ -1574,6 +1626,15 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
         if (handler)
             handler->PSendSysMessage("BotMgr: race {} has no starting data for any available class -- skipped.",
                 uint32(race));
+        return 0;
+    }
+
+    if (forcedClassId && excludedClasses.count(forcedClassId))
+    {
+        if (handler)
+            handler->PSendSysMessage(
+                "BotMgr: class {} is excluded from bot spawning by CoaBots.ExcludedBotClasses -- "
+                "not spawned, not substituted.", uint32(forcedClassId));
         return 0;
     }
 
@@ -1700,8 +1761,10 @@ void SpawnClassFleet(uint8 race, uint8 level, ChatHandler* handler)
     }
     else
     {
+        std::unordered_set<uint8> excludedClasses = GetExcludedBotClasses();
         for (uint8 c = 12; c <= 32; ++c)
-            classesToSpawn.push_back(c);
+            if (!excludedClasses.count(c))
+                classesToSpawn.push_back(c);
     }
 
     uint32 created = 0;
