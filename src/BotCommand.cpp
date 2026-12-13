@@ -992,7 +992,7 @@ public:
         bool const dryRun = dryOpt.value_or(0) != 0;
 
         QueryResult result = CharacterDatabase.Query(
-            "SELECT c.guid, c.class FROM characters c WHERE c.account IN (SELECT account_id FROM coa_bot_accounts) ORDER BY c.guid");
+            "SELECT c.guid, c.class FROM characters c WHERE c.account IN (SELECT accountId FROM coa_bot_accounts) ORDER BY c.guid");
         if (!result)
         {
             handler->SendSysMessage("BotRoleRoster: no companion characters found under coa_bot_accounts.");
