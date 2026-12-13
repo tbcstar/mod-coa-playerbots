@@ -385,6 +385,8 @@ public:
     // return true (unaffected -- see docs/addon-protocol.md's TELEPORT verb's neighbor entries
     // for why this deliberately doesn't try to cover shields/rings/trinkets/ranged weapons/etc).
     bool MatchesGearPreference(Player* bot, uint32 itemEntry) const;
+    // Preference comparison only, for callers that already validated the destination slot.
+    bool MatchesGearPreferenceOnly(Player* bot, uint32 itemEntry) const;
 
     // Which of the 4 basic armor subclasses (cloth/leather/mail/plate) and which of the 6 basic
     // weapon subclasses (axe/mace/sword/staff/fist/dagger) this bot's class can actually equip at

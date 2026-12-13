@@ -3600,6 +3600,38 @@ std::vector<uint32> BotMgr::GetLegalWeaponSubclasses(Player* bot) const
     return legal;
 }
 
+// Subclass preference only: TryEquipBestOf already validates equip legality against the real
+// destination slot (CanEquipNewItem below), and the shared MatchesGearPreference pre-checks it against
+// slot 0, which rejects every armour piece that is not a head piece.
+bool BotMgr::MatchesGearPreferenceOnly(Player* bot, uint32 itemEntry) const
+{
+    if (!bot)
+        return true;
+
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
+    if (!proto)
+        return true;
+
+    bool isBasicArmor = proto->Class == ITEM_CLASS_ARMOR &&
+        (proto->SubClass == ITEM_SUBCLASS_ARMOR_CLOTH || proto->SubClass == ITEM_SUBCLASS_ARMOR_LEATHER ||
+         proto->SubClass == ITEM_SUBCLASS_ARMOR_MAIL || proto->SubClass == ITEM_SUBCLASS_ARMOR_PLATE);
+    bool isBasicWeapon = proto->Class == ITEM_CLASS_WEAPON &&
+        (proto->SubClass == ITEM_SUBCLASS_WEAPON_SWORD || proto->SubClass == ITEM_SUBCLASS_WEAPON_MACE ||
+         proto->SubClass == ITEM_SUBCLASS_WEAPON_AXE || proto->SubClass == ITEM_SUBCLASS_WEAPON_FIST ||
+         proto->SubClass == ITEM_SUBCLASS_WEAPON_DAGGER || proto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF);
+    if (!isBasicArmor && !isBasicWeapon)
+        return true;
+
+    if (isBasicArmor)
+    {
+        uint32 pref = GetGearPreference(bot, false);
+        return pref == 0 || proto->SubClass == pref;
+    }
+
+    uint32 pref = GetGearPreference(bot, true);
+    return pref == 0 || proto->SubClass + 1 == pref;
+}
+
 bool BotMgr::MatchesGearPreference(Player* bot, uint32 itemEntry) const
 {
     if (!bot)

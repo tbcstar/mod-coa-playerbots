@@ -75,6 +75,11 @@ void RepairGear(Player* bot);
 // RepairGear then runs the level-bracketed gear-up over it, replacing a piece only when the new one scores better.
 bool NeedsGearRefit(Player* bot);
 
+// A level 60 bot wears tier-one epics (quality EPIC inside the item level band BotGearPolicy
+// defines); this runs the normal gear-up under that policy and saves once when something changed.
+// Returns true when the gear was written. Bots below 60 keep the heirloom-only policy instead.
+bool GearUpSixtyBotForTierOne(Player* bot);
+
 // Training A/B only: strips all equipment and equips by the live gear-up logic (see the definition).
 void GearUpForTraining(Player* bot);
 

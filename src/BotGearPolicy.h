@@ -39,6 +39,13 @@ constexpr bool HeirloomFitsLevel(unsigned level, unsigned requiredLevel)
     return level && level < HeirloomLevelCap && requiredLevel <= level;
 }
 
+// At the level cap a bot wears tier-one epics. The classic Molten Core tier sits at item level 66,
+// so the band is that point plus or minus two; BotGear::AllowedAtLevel enforces it for every level
+// 60 gear decision, which is why the pools, the swap check and the strip pass all agree.
+constexpr unsigned TierOneItemLevelLow = 64;
+constexpr unsigned TierOneItemLevelHigh = 68;
+constexpr unsigned TierOneQuality = 4; // ITEM_QUALITY_EPIC
+
 constexpr unsigned PvpPower(unsigned spell)
 {
     if (spell >= 101700 && spell <= 101799)

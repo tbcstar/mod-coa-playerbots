@@ -154,24 +154,48 @@ bool Ready()
     return LoadCatalogue();
 }
 
-bool AllowedAtLevel(uint8 level, ItemTemplate const* item)
+namespace
 {
-    if (!item || !BotGearPolicy::FitsLevel(level, item->RequiredLevel, item->ItemLevel, item->Quality) ||
-        item->HolidayId || item->Map || item->Area || BotAI::IsProfessionTool(item) ||
-        !LoadCatalogue() || excluded.count(item->ItemId))
-        return false;
+// Why the levelling-era gate refuses an item (nullptr when it accepts).
+char const* RejectDetail(uint8 level, ItemTemplate const* item)
+{
+    if (!item)
+        return "no-item";
+    if (!BotGearPolicy::FitsLevel(level, item->RequiredLevel, item->ItemLevel, item->Quality))
+        return "fits-level";
+    if (item->HolidayId || item->Map || item->Area || BotAI::IsProfessionTool(item))
+        return "event-or-tool";
+    if (!LoadCatalogue())
+        return "catalogue";
+    // The exclusion list is a levelling-era guard (event vendors, event loot, vanity sets); the T1 band
+    // at the cap is a closed set of its own, and those pieces are sold by the realm's own vendors.
+    if (level < BotGearPolicy::HeirloomLevelCap && excluded.count(item->ItemId))
+        return "excluded";
     if ((item->InventoryType == INVTYPE_HEAD || item->InventoryType == INVTYPE_SHOULDERS) &&
         (!item->DisplayInfoID || missingEquipmentDisplays.count(item->DisplayInfoID)))
-        return false;
+        return "display";
+    if (level >= BotGearPolicy::HeirloomLevelCap &&
+        (item->Quality != BotGearPolicy::TierOneQuality || item->ItemLevel < BotGearPolicy::TierOneItemLevelLow ||
+            item->ItemLevel > BotGearPolicy::TierOneItemLevelHigh))
+        return "tier-one-band";
+    // Same reasoning for the power ceiling: it keeps levelling gear from out-scaling the bot, while a
+    // tier-one piece is defined by the band and may legitimately carry a full set of power spells.
     unsigned powerCap = level < 60 ? 0 : level < 80 ? 15 : 25;
-    if (ItemPower(item, true) > powerCap || ItemPower(item, false) > powerCap)
-        return false;
+    if (level < BotGearPolicy::HeirloomLevelCap && (ItemPower(item, true) > powerCap || ItemPower(item, false) > powerCap))
+        return "power-cap";
     std::string name = item->Name1;
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
-    for (char const* marker : {"rpgitem", "[ph]", " ph ", "test", "monster - ", "deprecated", "[dnd]", "npc "})
+    for (char const* marker : { "rpgitem", "[ph]", " ph ", "test", "monster - ", "deprecated", "[dnd]", "npc " })
         if (name.find(marker) != std::string::npos)
-            return false;
-    return true;
+            return "name-marker";
+    return nullptr;
+}
+
+} // namespace
+
+bool AllowedAtLevel(uint8 level, ItemTemplate const* item)
+{
+    return !RejectDetail(level, item);
 }
 
 bool IsHeirloomOnlyLevel(uint8 level)
@@ -208,7 +232,9 @@ bool Allowed(Player* bot, ItemTemplate const* item)
     // makes the repair pass strip the greens it may already have on (see RepairGear's final loop).
     if (IsHeirloomOnlyLevel(bot->GetLevel()))
         return AllowedHeirloom(bot, item);
-    if (!AllowedAtLevel(bot->GetLevel(), item) || bot->CanUseItem(item) != EQUIP_ERR_OK)
+    if (!AllowedAtLevel(bot->GetLevel(), item))
+        return false;
+    if (bot->CanUseItem(item) != EQUIP_ERR_OK)
         return false;
     bool pvp = bot->InBattleground() || bot->InArena() || bot->GetPlayerSetting("coa.bot.gear", 0).value == 1;
     return !ItemPower(item, !pvp) || ItemPower(item, pvp);
@@ -243,6 +269,8 @@ bool PreserveSlot(Player* bot, uint8 slot)
     else
     {
         CharacterDatabaseTransaction transaction = CharacterDatabase.BeginTransaction();
+        // The trailing SaveToDB writes the `characters` row before its inventory rows, the same
+        // order every other save takes, so this branch keeps the lock order the deadlock fix set.
         bot->MoveItemFromInventory(INVENTORY_SLOT_BAG_0, slot, true);
         item->DeleteFromInventoryDB(transaction);
         if (item->GetState() == ITEM_UNCHANGED)

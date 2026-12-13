@@ -1819,7 +1819,8 @@ struct LevelItemCandidate
 };
 
 // Index the already-loaded item templates once; repairing a bot never scans the item SQL table.
-std::vector<LevelItemCandidate> const& CandidatePool(uint32 itemClass, uint32 subclass, uint32 inventoryType)
+std::vector<LevelItemCandidate> const& CandidatePool(uint32 itemClass, uint32 subclass, uint32 inventoryType,
+    bool anyClass = false)
 {
     static std::unordered_map<uint64, std::vector<LevelItemCandidate>> cache;
     static bool loaded = false;
@@ -1830,16 +1831,21 @@ std::vector<LevelItemCandidate> const& CandidatePool(uint32 itemClass, uint32 su
         {
             if ((item.Class != ITEM_CLASS_WEAPON && item.Class != ITEM_CLASS_ARMOR) ||
                 item.Quality < ITEM_QUALITY_NORMAL || item.Quality > ITEM_QUALITY_EPIC ||
-                item.AllowableClass != uint32(-1) || item.RequiredSkill || item.RequiredSpell ||
+                (!anyClass && item.AllowableClass != uint32(-1)) ||
+                item.RequiredSkill || item.RequiredSpell ||
                 item.RequiredHonorRank || item.RequiredCityRank || item.RequiredReputationFaction ||
                 item.Map || item.Area || item.HolidayId ||
                 (item.AllowableRace != uint32(-1) && (item.AllowableRace & 1791) != 1791))
                 continue;
             uint64 key = (uint64(item.Class) << 40) | (uint64(item.SubClass) << 24) | item.InventoryType;
+            if (anyClass)
+                key |= uint64(1) << 48;
             cache[key].push_back({item.RequiredLevel, item.ItemLevel, entry, item.Quality});
         }
     }
     uint64 key = (uint64(itemClass) << 40) | (uint64(subclass) << 24) | inventoryType;
+    if (anyClass)
+        key |= uint64(1) << 48;
     return cache[key];
 }
 
@@ -1858,6 +1864,13 @@ uint32 RollQualityCap(uint8 level)
     return roll <= 20 ? ITEM_QUALITY_UNCOMMON : roll <= 90 ? ITEM_QUALITY_RARE : ITEM_QUALITY_EPIC;
 }
 
+// At the level cap every bot is geared to tier-one epics (see GearUpSixtyBotForTierOne), so the
+// quality is fixed there instead of rolled per slot; below it the per-slot roll still applies.
+uint32 GearQualityCap(uint8 level)
+{
+    return level >= BotGearPolicy::HeirloomLevelCap ? BotGearPolicy::TierOneQuality : RollQualityCap(level);
+}
+
 // Candidates from the last few levels, so a bot looks like it levelled into its gear rather than
 // being handed the best item its level can wear (the previous rule, "closest to level * 2.5 item
 // level", amounted to exactly that). Falls back to anything wearable when that window is empty for a
@@ -1867,12 +1880,17 @@ std::vector<uint32> GearPool(Player* bot, uint32 itemClass, uint32 subclass, uin
     uint32 qualityCap, size_t maxCount = 64)
 {
     CoaBotPerf::Scope scope(CoaBotPerf::Metric::GearPool);
+    // At the cap the tier-one pieces are class restricted, and this generic pool drops every
+    // class-restricted item, so the cap pool is the unfiltered one and BotGear::Allowed's CanUseItem
+    // check picks the class out afterwards.
+    bool const anyClass = level >= BotGearPolicy::HeirloomLevelCap;
     std::vector<LevelItemCandidate> matches;
     for (uint32 window : { 5u, 255u })
     {
-        for (LevelItemCandidate const& candidate : CandidatePool(itemClass, subclass, inventoryType))
+        for (LevelItemCandidate const& candidate : CandidatePool(itemClass, subclass, inventoryType, anyClass))
             if (candidate.requiredLevel <= level && candidate.requiredLevel + window >= level &&
-                candidate.quality <= qualityCap && BotGear::Allowed(bot, sObjectMgr->GetItemTemplate(candidate.entry)))
+                candidate.quality <= qualityCap &&
+                BotGear::Allowed(bot, sObjectMgr->GetItemTemplate(candidate.entry)))
                 matches.push_back(candidate);
         if (!matches.empty())
             break;
@@ -1941,17 +1959,48 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
         return float(h % 500) / 100.0f; // 0.0 - 5.0
     };
 
+    uint32 rejAccept = 0;
+    uint32 rejPref = 0;
+    uint32 rejEquip = 0;
+    uint32 rejKit = 0;
     for (uint32 itemId : candidates)
     {
         if (!itemId)
             continue;
         ItemTemplate const* tmpl = sObjectMgr->GetItemTemplate(itemId);
-        if (!AcceptablePiece(bot, tmpl, heirloomOnly) || !sBotMgr->MatchesGearPreference(bot, itemId))
+        if (!AcceptablePiece(bot, tmpl, heirloomOnly))
+        {
+            ++rejAccept;
             continue;
+        }
+        if (!sBotMgr->MatchesGearPreferenceOnly(bot, itemId))
+        {
+            ++rejPref;
+            continue;
+        }
+        // The weapon has to be one the learned kit can use (a two-hander has no place in a spec that
+        // wants a shield). Armor is already limited by CanUseItem below.
+        if ((slot == EQUIPMENT_SLOT_MAINHAND || slot == EQUIPMENT_SLOT_RANGED) && tmpl->Class == ITEM_CLASS_WEAPON &&
+            !BotAI::WeaponSatisfiesKit(bot, tmpl, slot))
+        {
+            ++rejKit;
+            continue;
+        }
 
-        uint16 dest = uint16(slot) | (uint16(INVENTORY_SLOT_BAG_0) << 8);
-        if (bot->CanEquipNewItem(NULL_SLOT, dest, itemId, true) != EQUIP_ERR_OK)
+        if (tmpl->Class != ITEM_CLASS_ARMOR)
+        {
+            uint16 dest = uint16(slot) | (uint16(INVENTORY_SLOT_BAG_0) << 8);
+            if (bot->CanEquipNewItem(NULL_SLOT, dest, itemId, true) != EQUIP_ERR_OK)
+            {
+                ++rejEquip;
+                continue;
+            }
+        }
+        else if (bot->CanUseItem(tmpl) != EQUIP_ERR_OK || !Player::IsEquipmentPos(INVENTORY_SLOT_BAG_0, slot))
+        {
+            ++rejEquip;
             continue;
+        }
 
         float score = BotAI::ScoreItemForBot(bot, tmpl, role) + BotGear::PowerScore(bot, tmpl) + jitter(itemId);
         if (score > bestScore)
@@ -1960,6 +2009,11 @@ bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidat
             bestItem = itemId;
         }
     }
+
+    if (slot <= EQUIPMENT_SLOT_HANDS && !bestItem)
+        LOG_INFO("module.coa-playerbots.gear",
+            "T1 reject slot {} candidates {} accept {} pref {} equip {} kit {} best 0",
+            uint32(slot), candidates.size(), rejAccept, rejPref, rejEquip, rejKit);
 
     if (bestItem)
     {
@@ -2214,23 +2268,37 @@ void GearUpFreshBotForLevel(Player* bot, uint8 level)
     static uint32 const armorInventoryTypes[8] = { 1, 3, 5, 6, 7, 8, 9, 10 };
     static uint8 const armorSubclasses[4] = { 4, 3, 2, 1 }; // plate, mail, leather, cloth
 
+    bool const tierOne = level >= BotGearPolicy::HeirloomLevelCap;
     for (int i = 0; i < 8; ++i)
     {
-        uint32 cap = RollQualityCap(level);
+        uint32 cap = GearQualityCap(level);
         std::vector<uint32> candidates;
         for (uint8 subclass : armorSubclasses)
         {
+            std::vector<uint32> pool;
             for (uint32 item : GearPool(bot, 4, subclass, armorInventoryTypes[i], level, cap))
-                candidates.push_back(item);
+                pool.push_back(item);
             if (armorInventoryTypes[i] == 5) // chest: cloth robes use InventoryType=20, not 5
                 for (uint32 robe : GearPool(bot, 4, subclass, 20, level, cap))
-                    candidates.push_back(robe);
+                    pool.push_back(robe);
+            // At the cap the piece comes from the armor class the class actually wears (plate before
+            // chain before leather before cloth), so a warrior never shows up dressed in cloth.
+            if (tierOne)
+            {
+                if (!pool.empty())
+                {
+                    candidates = std::move(pool);
+                    break;
+                }
+                continue;
+            }
+            candidates.insert(candidates.end(), pool.begin(), pool.end());
         }
         TryEquipBestOf(bot, armorSlots[i], candidates, level);
     }
 
-    TryEquipBestOf(bot, EQUIPMENT_SLOT_NECK, GearPool(bot, 4, 0, 2, level, RollQualityCap(level)), level);
-    TryEquipBestOf(bot, EQUIPMENT_SLOT_BACK, GearPool(bot, 4, 1, 16, level, RollQualityCap(level)), level);
+    TryEquipBestOf(bot, EQUIPMENT_SLOT_NECK, GearPool(bot, 4, 0, 2, level, GearQualityCap(level)), level);
+    TryEquipBestOf(bot, EQUIPMENT_SLOT_BACK, GearPool(bot, 4, 1, 16, level, GearQualityCap(level)), level);
 
     // Split a shared pool into two disjoint (alternating) candidate lists so the two ring and the
     // two trinket slots can never land on the same item id (confirmed live: every bot once got the
@@ -2243,14 +2311,14 @@ void GearUpFreshBotForLevel(Player* bot, uint8 level)
         return std::make_pair(a, b);
     };
 
-    auto [ringPoolA, ringPoolB] = splitAlternating(GearPool(bot, 4, 0, 11, level, RollQualityCap(level), 10));
+    auto [ringPoolA, ringPoolB] = splitAlternating(GearPool(bot, 4, 0, 11, level, GearQualityCap(level), 10));
     if (!ringPoolA.empty() || !ringPoolB.empty())
     {
         TryEquipBestOf(bot, EQUIPMENT_SLOT_FINGER1, ringPoolA.empty() ? ringPoolB : ringPoolA, level);
         TryEquipBestOf(bot, EQUIPMENT_SLOT_FINGER2, ringPoolB.empty() ? ringPoolA : ringPoolB, level);
     }
 
-    auto [trinketPoolA, trinketPoolB] = splitAlternating(GearPool(bot, 4, 0, 12, level, RollQualityCap(level), 10));
+    auto [trinketPoolA, trinketPoolB] = splitAlternating(GearPool(bot, 4, 0, 12, level, GearQualityCap(level), 10));
     if (!trinketPoolA.empty() || !trinketPoolB.empty())
     {
         TryEquipBestOf(bot, EQUIPMENT_SLOT_TRINKET1, trinketPoolA.empty() ? trinketPoolB : trinketPoolA, level);
@@ -2265,7 +2333,7 @@ void GearUpFreshBotForLevel(Player* bot, uint8 level)
         { 0, 21 }, { 4, 21 }, { 7, 21 }, { 15, 21 },               // main-hand-only variants
         { 1, 17 }, { 5, 17 }, { 6, 17 }, { 8, 17 }, { 10, 17 },   // two-handed axe/mace, polearm, sword, staff
     };
-    uint32 weaponCap = RollQualityCap(level);
+    uint32 weaponCap = GearQualityCap(level);
     std::vector<uint32> mainHand;
     for (auto const& [subclass, invType] : mainHandTypes)
         for (uint32 item : GearPool(bot, 2, subclass, invType, level, weaponCap, 12))
@@ -2279,7 +2347,7 @@ void GearUpFreshBotForLevel(Player* bot, uint8 level)
         // Off hand: whatever this bot can actually use there -- a shield for tanks, a held item for
         // casters, a second weapon for anyone the engine says can dual wield. CanEquipNewItem inside
         // TryEquipBestOf filters out everything else.
-        uint32 offCap = RollQualityCap(level);
+        uint32 offCap = GearQualityCap(level);
         std::vector<uint32> offHand;
         uint32 activeSpec = bot->GetPlayerSetting("core.ascension_active_spec", 0).value;
         if (BotAI::GetRoleForClassSpec(bot->getClass(), activeSpec) == BotRole::Tank)
@@ -2297,7 +2365,7 @@ void GearUpFreshBotForLevel(Player* bot, uint8 level)
 
     // Ranged: bows, guns, crossbows, wands and thrown -- again only what the class can equip.
     static std::pair<uint32, uint32> const rangedTypes[] = { { 2, 15 }, { 3, 26 }, { 18, 26 }, { 19, 26 }, { 16, 25 } };
-    uint32 rangedCap = RollQualityCap(level);
+    uint32 rangedCap = GearQualityCap(level);
     std::vector<uint32> ranged;
     for (auto const& [subclass, invType] : rangedTypes)
         for (uint32 item : GearPool(bot, 2, subclass, invType, level, rangedCap))
@@ -2503,6 +2571,67 @@ void GrantAllProfessions(Player* bot, uint8 level)
         bot->learnSpell(7620);
 }
 
+// A level 60 bot that joins a group wears the same tier as the players it joins: the target is the
+// group's real-player average item level plus ten. Selection is GearUpFreshBotForLevel under an
+// item-level cap -- same pools, same scoring, nothing written twice -- and a bot that already sits
+// above the target gets one forced pass so it lands on the group instead of staying over it.
+// Runs plain gear-ups under an item-level cap until the average lands within one point of the
+// target. Returns true when at least one pass ran, so the caller only writes the character when
+// the gear was actually revisited.
+// A level 60 bot wears tier-one epics: quality EPIC inside the item level band BotGearPolicy sets.
+// The normal gear-up already enforces that band through BotGear::Allowed, so this only decides
+// whether a pass is needed at all -- that is what keeps a second call from writing the character.
+bool GearUpSixtyBotForTierOne(Player* bot)
+{
+    if (!bot || !bot->IsInWorld() || !BotGear::Ready() || BotGear::TrainingLocked(bot) ||
+        bot->GetLevel() < BotGearPolicy::HeirloomLevelCap)
+        return false;
+
+    bool needsPass = BotAI::KitGearMismatch(bot);
+    static uint8 const mustHave[] = {
+        EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_SHOULDERS, EQUIPMENT_SLOT_CHEST, EQUIPMENT_SLOT_WAIST, EQUIPMENT_SLOT_LEGS,
+        EQUIPMENT_SLOT_FEET, EQUIPMENT_SLOT_WRISTS, EQUIPMENT_SLOT_HANDS, EQUIPMENT_SLOT_MAINHAND,
+    };
+    for (uint8 slot : mustHave)
+        if (!needsPass && !bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            needsPass = true;
+    for (uint8 slot = EQUIPMENT_SLOT_START; !needsPass && slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (item && !BotAI::IsProfessionTool(item->GetTemplate()) &&
+            !BotGear::Allowed(bot, item->GetTemplate()))
+            needsPass = true;
+    }
+    if (!needsPass)
+    {
+        LOG_DEBUG("module.coa-playerbots.gear",
+            "Gear: '{}' (level {}) already wears tier-one epics (ilvl {}-{}, quality {}).", bot->GetName(),
+            uint32(bot->GetLevel()), uint32(BotGearPolicy::TierOneItemLevelLow),
+            uint32(BotGearPolicy::TierOneItemLevelHigh), uint32(BotGearPolicy::TierOneQuality));
+        return false;
+    }
+
+    // Armour proficiency is a skill gate in Player::CanUseItem(Item*): an epic set assigns its bearer a
+    // whole armour class, so grant the skill for the class the outfit is built from. Bots never gain
+    // these from a trainer/book, and without them every armour piece lands back in the bags.
+    for (uint16 skill : { uint16(SKILL_PLATE_MAIL), uint16(SKILL_MAIL), uint16(SKILL_LEATHER), uint16(SKILL_CLOTH) })
+        if (!bot->HasSkill(skill))
+            bot->SetSkill(skill, 0, bot->GetMaxSkillValueForLevel(), bot->GetMaxSkillValueForLevel());
+
+    float const before = bot->GetAverageItemLevel();
+    GearUpFreshBotForLevel(bot, bot->GetLevel());
+    float const after = bot->GetAverageItemLevel();
+    LOG_INFO("module.coa-playerbots.gear",
+        "Gear: '{}' (level {}) geared to tier-one epics (quality {}, ilvl {}-{}), average item level {:.1f} -> {:.1f}.",
+        bot->GetName(), uint32(bot->GetLevel()), uint32(BotGearPolicy::TierOneQuality),
+        uint32(BotGearPolicy::TierOneItemLevelLow), uint32(BotGearPolicy::TierOneItemLevelHigh), before, after);
+
+    // Same shape as the other gear writes: one transaction, character row before its inventory rows.
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    bot->SaveToDB(trans, false, false);
+    CharacterDatabase.CommitTransaction(trans);
+    return true;
+}
 void GearUpForTraining(Player* bot)
 {
     if (!bot)
@@ -2552,6 +2681,9 @@ void RepairGear(Player* bot)
 {
     if (!bot || !BotGear::Ready() || BotGear::TrainingLocked(bot))
         return;
+    // At the cap the outfit is a tier-one epic set; that pass logs and saves on its own, and the
+    // generic repair below then only has to deal with slots the tier-one pools cannot fill.
+    GearUpSixtyBotForTierOne(bot);
     repairingGear = true;
     GearUpFreshBotForLevel(bot, bot->GetLevel());
     repairingGear = false;
