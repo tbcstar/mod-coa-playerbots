@@ -13,6 +13,7 @@
 #include "engine/CombatContext.h"
 #include "engine/CombatMovement.h"
 #include "engine/CombatReservations.h"
+#include "engine/BotManaPolicy.h"
 #include "engine/HealEvaluator.h"
 #include "engine/SpecStrategyRegistry.h"
 #include "profiles/ProfileRegistry.h"
@@ -104,7 +105,31 @@ namespace BotAI
             return CombatResult::NoAction;
         }
 
-        BotAction action = ActionEvaluator::EvaluateBestAction(ctx, profile->abilities);
+        // Mana policy (see engine/BotManaPolicy.h): below the critical floor the healer only pays for a
+        // heal that saves someone and otherwise holds the cast, so the five-second rule can refill the
+        // bar instead of the bot casting itself dry for an overheal. CombatUtility has already tried the
+        // mana ability and the potion before this engine runs.
+        ManaPolicy::Tier const manaTier = ManaPolicy::TierFor(bot, true);
+        std::vector<AbilityDescriptor> manaFiltered;
+        std::vector<AbilityDescriptor> const* usableAbilities = &profile->abilities;
+        if (manaTier != ManaPolicy::Tier::Plenty)
+        {
+            uint32 const allowedTags = ManaPolicy::AllowedTags(manaTier);
+            manaFiltered.reserve(profile->abilities.size());
+            for (AbilityDescriptor const& ability : profile->abilities)
+                if ((uint32(ability.tags) & allowedTags) != 0)
+                    manaFiltered.push_back(ability);
+
+            if (manaFiltered.empty())
+            {
+                s_noActionRetryAt[botGuid] = now + RETRY_GATE_MS;
+                s_healerCounters.noAction.fetch_add(1, std::memory_order_relaxed);
+                return CombatResult::NoAction;
+            }
+            usableAbilities = &manaFiltered;
+        }
+
+        BotAction action = ActionEvaluator::EvaluateBestAction(ctx, *usableAbilities);
         if (!action.IsValid())
         {
             // NoAction (item 1): nextCastAllowedMs stays untouched -- the caller must be free to

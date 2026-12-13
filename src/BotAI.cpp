@@ -71,6 +71,7 @@
 #include "engine/CombatReservations.h"
 #include "engine/GroupDirector.h"
 #include "engine/CombatUtility.h"
+#include "engine/BotManaPolicy.h"
 #include "engine/DamageTracker.h"
 #include "engine/HealEvaluator.h"
 #include "engine/SpellPredicates.h"
@@ -5690,6 +5691,13 @@ void UpdateHealer(Player* bot, uint32 diff, BotAIState& state)
 
     // GLOBAL GATE: Legacy heal fallback MUST NOT execute if currently casting
     if (CastGuard::IsCurrentlyCasting(bot))
+        return;
+
+    // Mana policy (see engine/BotManaPolicy.h): below the critical floor only a heal that saves the
+    // target is worth the last of the bar; anything smaller holds the cast so the five-second rule
+    // can refill it instead. Sustain (potion / mana ability) already ran before this fallback.
+    BotAI::ManaPolicy::Tier const manaTier = BotAI::ManaPolicy::TierFor(bot, true);
+    if (manaTier != BotAI::ManaPolicy::Tier::Plenty && !BotAI::ManaPolicy::WorthHealing(manaTier, healTarget))
         return;
 
     spellId = BotAI::SelectClassHealRotationSpell(bot, healTarget, bot->getClass(), activeSpec);
