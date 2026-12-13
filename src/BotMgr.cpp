@@ -1142,6 +1142,23 @@ void BotMgr::ReleaseBotToPool(Player* bot, char const* reason)
     if (!bot || !bot->IsInWorld())
         return;
 
+    // Kill-switch for live bisection: 0 turns party-end releases off without touching group
+    // handling itself, so a group-update/release storm can be isolated in one restart.
+    if (!sConfigMgr->GetOption<bool>("CoaBots.Pool.ReleaseOnPartyEnd", true))
+        return;
+
+    // Only a companion is ever handed back to the pool. A real player queued here by mistake must
+    // not be teleported home or dropped from the party registries.
+    if (!IsBotPlayer(bot))
+        return;
+
+    // An LFG group owns its own teleport and reshuffles its members while a dungeon is formed or
+    // left. Releasing a companion underneath it desynchronised the group (live: a party of one
+    // player plus companions froze the client on "join party"/Manastorm).
+    if (Group* lfgGroup = bot->GetGroup())
+        if (lfgGroup->isLFGGroup())
+            return;
+
     ObjectGuid const guid = bot->GetGUID();
 
     // Drop everything the party owned on this bot's behalf: its encounter slot, its standing in a
@@ -4686,6 +4703,17 @@ public:
     void OnRemoveMember(Group* group, ObjectGuid guid, RemoveMethod /*method*/, ObjectGuid /*kicker*/, char const* /*reason*/) override
     {
         if (!sBotMgr->BotsEnabled() || !group)
+            return;
+
+        // Same kill-switch as BotMgr::ReleaseBotToPool, checked at the enqueue side too so no
+        // pending entry is built up while it is off.
+        if (!sConfigMgr->GetOption<bool>("CoaBots.Pool.ReleaseOnPartyEnd", true))
+            return;
+
+        // An LFG group is mid-transition here (forming, role-checking, loading into or out of a
+        // dungeon); its members are removed and re-added by LFG itself. Releasing the companions
+        // during that window is what turned one queue into a release/teleport/group-update loop.
+        if (group->isLFGGroup() || sLFGMgr->GetState(group->GetGUID()) != lfg::LFG_STATE_NONE)
             return;
         if (BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(guid)))
             return; // a bot leaving on its own isn't a reason for the rest to bail too
