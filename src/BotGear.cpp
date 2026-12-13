@@ -1,4 +1,5 @@
 #include "BotGear.h"
+#include "AscensionClassServiceBridge.h"
 #include "BotPerformance.h"
 #include "BotGearPolicy.h"
 #include "BotAI.h"
@@ -233,6 +234,11 @@ void EnsureProficiency(Player* bot, ItemTemplate const* item)
     if (!skill || bot->HasSkill(skill))
         return;
 
+    // The class gate still decides: SynchronizeProficiencies strips a proficiency the class may not
+    // hold, so granting one here would only be removed again by the next synchronisation.
+    if (!AscensionClassServiceBridge::IsProficiencySkillAllowed(bot, uint16(skill)))
+        return;
+
     // Bot sessions are cloned character rows: they never run character creation, and the test realm's
     // playercreateinfo_skills has no row for a custom CoA class, so the race/class default skill rows are
     // absent. Without them Player::CanUseItem(Item*) refuses armour and weapons that both the item
@@ -244,6 +250,15 @@ void EnsureProficiency(Player* bot, ItemTemplate const* item)
         bot->GetName(), skill, item->ItemId);
 }
 
+bool ArmorProficiencyAllowed(Player* bot, ItemTemplate const* item)
+{
+    if (!bot || !item || item->Class != ITEM_CLASS_ARMOR)
+        return true;
+
+    uint32 const skill = item->GetSkill();
+    return skill == 0 || AscensionClassServiceBridge::IsProficiencySkillAllowed(bot, uint16(skill));
+}
+
 bool Allowed(Player* bot, ItemTemplate const* item)
 {
     if (!bot)
@@ -253,6 +268,8 @@ bool Allowed(Player* bot, ItemTemplate const* item)
     if (IsHeirloomOnlyLevel(bot->GetLevel()))
         return AllowedHeirloom(bot, item);
     if (!AllowedAtLevel(bot->GetLevel(), item))
+        return false;
+    if (!ArmorProficiencyAllowed(bot, item))
         return false;
     if (bot->CanUseItem(item) != EQUIP_ERR_OK)
         return false;
