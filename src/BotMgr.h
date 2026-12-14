@@ -495,6 +495,11 @@ public:
     // A bot that just left a player's party (or whose party ended) goes back to the open-world pool:
     // its encounter/party/reservation state is released, and one left behind inside an instance is
     // teleported out, so the next party that asks for it gets a bot standing in the world again.
+    // Stale-party cleanup for the invitation pool: a party whose members are all companions has no
+    // one left to command it, so a bot sitting in one is still "free" for a new player.
+    bool IsStaleBotOnlyParty(Group* group) const;
+    void ReleaseStaleBotOnlyParty(Player* bot);
+
     void ReleaseBotToPool(Player* bot, char const* reason);
 
 private:

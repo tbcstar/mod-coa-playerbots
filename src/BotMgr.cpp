@@ -1137,6 +1137,41 @@ void BotMgr::QueueBotGroupLeave(ObjectGuid botGuid)
     _pendingGroupLeaves.push_back(botGuid);
 }
 
+// A party nobody drives any more: every member is a companion, so no real player is left to
+// command it. Such a party is a leftover of a session that ended without the release path running
+// (or of something that grouped companions together), and it must not keep the bot out of the
+// invitation pool -- otherwise a long-running realm slowly groups every bot and no player can
+// invite anyone ("no free tank/healer/dps bot of your faction is online" for every role).
+bool BotMgr::IsStaleBotOnlyParty(Group* group) const
+{
+    if (!group || group->isLFGGroup())
+        return false; // LFG owns its own lifecycle; ReleaseBotToPool leaves those alone too
+
+    for (GroupReference const* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+        if (Player* member = itr->GetSource())
+            if (!IsBotPlayer(member))
+                return false; // a real player still drives it
+
+    return true;
+}
+
+void BotMgr::ReleaseStaleBotOnlyParty(Player* bot)
+{
+    if (!bot)
+        return;
+
+    Group* group = bot->GetGroup();
+    if (!IsStaleBotOnlyParty(group))
+        return;
+
+    LOG_INFO("module.coa-playerbots", "BotMgr: '{}' sat in a stale party of companions only; releasing it back to the available pool.", bot->GetName());
+    bot->RemoveFromGroup(GROUP_REMOVEMETHOD_LEAVE);
+    if (bot->GetGroup())
+        return; // could not leave (raid bookkeeping refused); leave it where it is
+
+    ReleaseBotToPool(bot, "stale bot-only party");
+}
+
 void BotMgr::ReleaseBotToPool(Player* bot, char const* reason)
 {
     if (!bot || !bot->IsInWorld())
@@ -3149,7 +3184,13 @@ void BotMgr::QuickFillGroup(Player* commander, ChatHandler* handler)
     {
         if (bot == commander)
             continue; // commander may itself be a tracked bot session (RA/.botcmd testing) -- never a candidate for its own group
-        if (bot->GetGroup() || !bot->IsInWorld() || !bot->IsAlive())
+        if (bot->GetGroup())
+        {
+            ReleaseStaleBotOnlyParty(bot);
+            if (bot->GetGroup())
+                continue;
+        }
+        if (!bot->IsInWorld() || !bot->IsAlive())
             continue;
         if (bot->GetTeamId() != commander->GetTeamId())
             continue;
@@ -3275,7 +3316,15 @@ void BotMgr::InviteBotForRole(Player* commander, BotRole role, ChatHandler* hand
     std::vector<Player*> pool;
     for (Player* bot : GetOnlineBots())
     {
-        if (bot == commander || bot->GetGroup() || !bot->IsInWorld() || !bot->IsAlive())
+        if (bot == commander)
+            continue;
+        if (bot->GetGroup())
+        {
+            ReleaseStaleBotOnlyParty(bot);
+            if (bot->GetGroup())
+                continue;
+        }
+        if (!bot->IsInWorld() || !bot->IsAlive())
             continue;
         if (bot->GetTeamId() != commander->GetTeamId())
             continue;
@@ -3353,6 +3402,8 @@ std::vector<std::string> BotMgr::GetBotList(Player* commander, BotListQuery cons
     std::vector<Player*> matches;
     for (Player* bot : GetOnlineBots())
     {
+        // Listing only: stale-party cleanup happens where an invite actually picks a bot
+        // (InviteBotForRole/QuickFillGroup), not in this const, side-effect-free query.
         if (bot == commander || bot->GetGroup() || !bot->IsInWorld() || bot->GetTeamId() != commander->GetTeamId())
             continue;
         if (query.classId && bot->getClass() != query.classId)
