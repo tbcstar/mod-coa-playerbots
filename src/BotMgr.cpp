@@ -119,6 +119,23 @@ char const* RoleToString(BotRole role)
     }
 }
 
+// The Stormbringer kit leaves three auras on the character: its two permanent class passives and
+// the Stormcloud debuff. All three are written to character_aura by SaveToDB, and the elemental and
+// lightning visuals they drive outlive the bot. Player::_SaveAuras() rewrites every character_aura
+// row of the guid from what the Player still holds, so dropping them in memory before a logout is
+// the one place that keeps them from being saved again. Class 16 is excluded from the pool, so a
+// normal spawn never reaches this -- it exists to sweep bots that were already online.
+constexpr uint32 STORMBRINGER_RESIDUAL_AURAS[] = { 573436, 524954, 801859 };
+
+void StripStormbringerResidualAuras(Player* bot)
+{
+    if (!bot)
+        return;
+
+    for (uint32 spellId : STORMBRINGER_RESIDUAL_AURAS)
+        bot->RemoveAurasDueToSpell(spellId);
+}
+
 // itemEntry -> every learned-spell id with a SPELL_EFFECT_CREATE_ITEM effect producing it.
 // Built once (first CraftOrder call) by scanning the full spell store -- crafting orders are
 // rare, one-off events, not a per-tick operation, so a one-time O(spell count) scan is cheap
@@ -1219,6 +1236,10 @@ void BotMgr::ReleaseBotToPool(Player* bot, char const* reason)
     }
     else if (bot->IsAlive() && !bot->IsInCombat())
         BotZoneProgression::RelocateBot(bot, false);
+
+    // A companion parked in the pool is still a live Player that any later SaveToDB would persist,
+    // so give it the same sweep as a despawn while its auras are cheap to drop.
+    StripStormbringerResidualAuras(bot);
 
     LOG_INFO("module.coa-playerbots", "BotMgr: '{}' returned to the available pool ({}).", bot->GetName(), reason);
 }
@@ -2625,6 +2646,10 @@ void BotMgr::DespawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     // itself -- that's still on us, same as any other owner of a WorldSession.
     ObjectGuid botGuid = session->GetPlayer() ? session->GetPlayer()->GetGUID() : ObjectGuid::Empty;
 
+    // Must run before LogoutPlayer(true): that call saves the character, and _SaveAuras() rewrites
+    // character_aura from the Player's live aura list.
+    StripStormbringerResidualAuras(session->GetPlayer());
+
     session->LogoutPlayer(true);
     delete session;
     _botSessions.erase(itr);
@@ -2653,6 +2678,7 @@ uint32 BotMgr::LogoutAllBots()
     {
         if (!session->GetPlayer())
             continue;
+        StripStormbringerResidualAuras(session->GetPlayer());
         session->LogoutPlayer(true);
         ++saved;
     }
