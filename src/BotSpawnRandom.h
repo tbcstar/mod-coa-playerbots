@@ -108,6 +108,12 @@ void ApplyRebornBotSetup(Player* bot, uint8 level, uint32 forcedSpec = 0);
 uint32 LearnRebornExtraSpells(Player* bot);
 void SpawnCustomBots(uint32 count, uint8 level, uint8 forcedClassId = 0, uint32 forcedSpec = 0, std::string const& requestedArchetype = "", ChatHandler* handler = nullptr);
 
+// Re-runs the login-time fresh-bot setup (level, spellbook, talent build, tier-one gear,
+// professions) on an existing character. Used by '.botcmd freshen' to rebuild a roster slot
+// without deleting and recreating the character; safe to repeat, a level of 0 keeps the
+// character's current level.
+void FreshenBot(Player* bot, uint8 level);
+
 // True while SpawnRandomBots or SpawnLeveledBots still have characters waiting in their gradual
 // creation queues. StartupAutoLogin uses it to wait for the seeding burst before logging bots in.
 bool HasPendingRandomSpawns();

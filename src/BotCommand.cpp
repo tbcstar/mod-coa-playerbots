@@ -120,6 +120,7 @@ public:
             { "guildroster",  HandleBotGuildRosterCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "formation",    HandleBotFormationCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "geartrainer",  HandleBotGearTrainerCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+            { "freshen",      HandleBotFreshenCommand,      rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "professiontrainer", HandleBotProfessionTrainerCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "economy",      HandleBotEconomyCommand,      rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "movement",     HandleBotMovementCommand,     rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
@@ -519,6 +520,37 @@ public:
         }
 
         BotGear::Command(handler, "");
+        return true;
+    }
+
+    // Rebuilds one roster slot in place: logs an offline bot in (SpawnBot) and re-runs the
+    // login-time fresh-bot setup, so level, spellbook, talent build, tier-one gear and
+    // professions all come from the normal spawn path. Idempotent: running it twice leaves the
+    // character in the same state. Level 0 (or omitted) keeps the current level.
+    static bool HandleBotFreshenCommand(ChatHandler* handler, Optional<ObjectGuid::LowType> charLowGuid, Optional<uint32> level)
+    {
+        if (!charLowGuid || !*charLowGuid)
+        {
+            if (handler)
+                handler->SendSysMessage("Usage: .botcmd freshen <charLowGuid> [level]");
+            return true;
+        }
+
+        uint8 targetLevel = uint8(std::min<uint32>(level && *level ? *level : 60u, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)));
+
+        Player* online = sBotMgr->FindBotPlayer(*charLowGuid);
+        if (online)
+        {
+            BotSpawn::FreshenBot(online, targetLevel);
+            if (handler)
+                handler->PSendSysMessage("BotMgr: freshened online bot '{}'.", online->GetName());
+            return true;
+        }
+
+        sBotMgr->SpawnBot(*charLowGuid, handler, [targetLevel](Player* bot)
+        {
+            BotSpawn::FreshenBot(bot, targetLevel);
+        });
         return true;
     }
 

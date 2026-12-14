@@ -2943,3 +2943,19 @@ bool HasPendingRandomSpawns()
 }
 
 }
+
+void BotSpawn::FreshenBot(Player* bot, uint8 level)
+{
+    if (!bot)
+        return;
+
+    uint8 targetLevel = level ? level : bot->GetLevel();
+    uint32 const spellsBefore = uint32(bot->GetSpellMap().size());
+
+    ApplyFreshBotSetup(bot, targetLevel);
+    bot->SaveToDB(false, false);
+
+    LOG_INFO("module.coa-playerbots",
+        "BotMgr: freshened '{}' (level {}, {} spells, {} before).",
+        bot->GetName(), uint32(bot->GetLevel()), uint32(bot->GetSpellMap().size()), spellsBefore);
+}
