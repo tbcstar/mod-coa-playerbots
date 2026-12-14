@@ -2612,6 +2612,85 @@ static void TestVanishedFollowTargetIsNotIssued()
     CHECK(IsFollowableGroupMember(true, true, true, false, 571, 571));
 }
 
+// 52. A companion is not a movement anchor (2026-12-14 player report: a bot died at the doorway,
+//     ADDed there, and the bots next to the player ran over to it and the party wiped there).
+static void TestCompanionAnchorGuard()
+{
+    using BotFollowGuards::CompanionAnchor;
+    using BotFollowGuards::IsCompanionAnchorAllowed;
+
+    // The bot's own body, its own leader and an explicit mode are always fair game.
+    CompanionAnchor own;
+    own.isSelf = true;
+    CHECK(IsCompanionAnchorAllowed(own, 40.0f, true));
+
+    CompanionAnchor mineLeader;
+    mineLeader.isLeader = true;
+    mineLeader.distanceFromLeader = 500.0f;
+    CHECK(IsCompanionAnchorAllowed(mineLeader, 40.0f, true));
+
+    CompanionAnchor deliberate;
+    deliberate.isExplicitMode = true;
+    deliberate.distanceFromLeader = 500.0f;
+    CHECK(IsCompanionAnchorAllowed(deliberate, 40.0f, true));
+
+    // A companion that is still with the group.
+    CompanionAnchor near;
+    near.distanceFromLeader = 30.0f;
+    CHECK(IsCompanionAnchorAllowed(near, 40.0f, true));
+
+    // A companion 200 yards off, or dead at the doorway: never.
+    CompanionAnchor far;
+    far.distanceFromLeader = 200.0f;
+    CHECK(!IsCompanionAnchorAllowed(far, 40.0f, true));
+
+    CompanionAnchor dead;
+    dead.alive = false;
+    dead.distanceFromLeader = 5.0f; // even right next to the group
+    CHECK(!IsCompanionAnchorAllowed(dead, 40.0f, true));
+
+    CompanionAnchor gone;
+    gone.inWorld = false;
+    CHECK(!IsCompanionAnchorAllowed(gone, 40.0f, true));
+
+    CompanionAnchor otherMap;
+    otherMap.sameMap = false;
+    CHECK(!IsCompanionAnchorAllowed(otherMap, 40.0f, true));
+
+    // 0 disables only the range cap; the dead/gone rule stays.
+    CHECK(IsCompanionAnchorAllowed(far, 0.0f, true));
+    CHECK(!IsCompanionAnchorAllowed(dead, 0.0f, true));
+
+    // The rollback switch restores the previous behaviour completely.
+    CHECK(IsCompanionAnchorAllowed(far, 40.0f, false));
+    CHECK(IsCompanionAnchorAllowed(dead, 40.0f, false));
+    // ...but never turns the bot's own body or leader into a rejected anchor.
+    CHECK(IsCompanionAnchorAllowed(own, 40.0f, false));
+    CHECK(IsCompanionAnchorAllowed(mineLeader, 40.0f, false));
+}
+
+// The reported scenario, spelled out: a companion 200 yards away or dead produces no anchor,
+// so no MoveTo/Chase target is issued for it.
+static void TestNoMoveToForDeadOrDistantCompanion()
+{
+    using BotFollowGuards::CompanionAnchor;
+    using BotFollowGuards::IsCompanionAnchorAllowed;
+
+    CompanionAnchor doorwayCorpse; // died at the doorway, mobs still there
+    doorwayCorpse.alive = false;
+    doorwayCorpse.distanceFromLeader = 80.0f;
+    CHECK(!IsCompanionAnchorAllowed(doorwayCorpse, 40.0f, true));
+    CHECK(!IsCompanionAnchorAllowed(doorwayCorpse, 0.0f, true)); // no range cap still refuses
+
+    CompanionAnchor wanderedFar; // alive but left behind
+    wanderedFar.distanceFromLeader = 200.0f;
+    CHECK(!IsCompanionAnchorAllowed(wanderedFar, 40.0f, true));
+
+    CompanionAnchor withGroup; // the normal case keeps working
+    withGroup.distanceFromLeader = 12.0f;
+    CHECK(IsCompanionAnchorAllowed(withGroup, 40.0f, true));
+}
+
 int main()
 {
     std::printf("Running locomotion & navigation overhaul regression tests (Round 4, 5, 6 & Pre-Live Hardening)...\n");
@@ -2680,6 +2759,10 @@ int main()
     TestTwentyGeometricNavigationScenariosAndRecoveryFaultInjection();
     TestBlockedStateDoesNotPoisonCorridorMemory();
     TestSharedNoPathCachePostReviewHardening();
+
+    // Companion anchor guard (2026-12-14: never chase a distant or dead companion)
+    TestCompanionAnchorGuard();
+    TestNoMoveToForDeadOrDistantCompanion();
 
     std::printf("Locomotion tests completed: %d checks, %d failures\n", _checks, _failures);
     return _failures == 0 ? 0 : 1;

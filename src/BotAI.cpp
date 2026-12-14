@@ -4347,6 +4347,70 @@ void TryMaintainBuff(Player* bot, uint32 diff, BotAIState& state)
     }
 }
 
+// CoA: may this bot join a fight another companion is already in? Only while that companion is
+// still where the group is. Player report: a bot dies (or stalls) at a doorway, keeps its mobs
+// there, and every other bot inherits that fight and runs back into the doorway -- the whole
+// party dies there. Open world only: dungeons, raids and battlegrounds keep their own pulling
+// rules (auto-dungeon, straggler recovery, BG target selection), and pulling there is deliberate.
+static bool CompanionFightInReach(Player* bot, Player* leader, Unit* target)
+{
+    if (!target)
+        return false;
+
+    Map* map = bot->GetMap();
+    if (map && (map->IsDungeon() || map->IsRaid() || map->IsBattlegroundOrArena()))
+        return true;
+
+    BotFollowGuards::CompanionAnchor anchor;
+    anchor.inWorld = target->IsInWorld();
+    anchor.alive = target->IsAlive();
+    anchor.sameMap = target->GetMapId() == bot->GetMapId();
+    if (anchor.inWorld && anchor.alive && anchor.sameMap)
+    {
+        Player* from = (leader && leader != bot) ? leader : bot;
+        anchor.distanceFromLeader = from->GetDistance(target);
+    }
+
+    return BotFollowGuards::IsCompanionAnchorAllowed(anchor,
+        sConfigMgr->GetOption<float>("CoaBots.Follow.MaxLeadDistance", 40.0f),
+        sConfigMgr->GetOption<bool>("CoaBots.Move.IgnoreAllyAnchors", true));
+}
+
+// CoA: same rule for an ally used as a movement anchor -- walking over to heal or top somebody
+// up. A companion that died at a doorway (or wandered far off) is not a place to run to: hold
+// position and keep following the leader. The bot's own leader is always a valid anchor, and
+// the bot's own body is never a companion. See CompanionFightInReach for the scope (open world).
+static bool CompanionAllyInReach(Player* bot, Player* ally)
+{
+    if (!ally || ally == bot)
+        return true;
+
+    Map* map = bot->GetMap();
+    if (map && (map->IsDungeon() || map->IsRaid() || map->IsBattlegroundOrArena()))
+        return true;
+
+    BotFollowGuards::CompanionAnchor anchor;
+    Player* leader = nullptr;
+    if (Group* group = bot->GetGroup())
+    {
+        leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
+        if (leader == bot)
+            leader = nullptr;
+    }
+    anchor.isLeader = leader && leader == ally;
+
+    Player* from = leader ? leader : bot;
+    anchor.inWorld = ally->IsInWorld();
+    anchor.alive = ally->IsAlive();
+    anchor.sameMap = ally->GetMapId() == from->GetMapId();
+    if (anchor.inWorld && anchor.sameMap)
+        anchor.distanceFromLeader = from->GetDistance(ally);
+
+    return BotFollowGuards::IsCompanionAnchorAllowed(anchor,
+        sConfigMgr->GetOption<float>("CoaBots.Follow.MaxLeadDistance", 40.0f),
+        sConfigMgr->GetOption<bool>("CoaBots.Move.IgnoreAllyAnchors", true));
+}
+
 // Finds whatever the bot's group is currently fighting -- prefers the designated group leader
 // (usual case, and keeps prior behavior when the leader IS the one fighting), but falls through
 // to ANY other online member already in combat. Confirmed live: DPS/healer bots that only ever
@@ -4407,9 +4471,13 @@ Unit* FindGroupCombatTarget(Player* bot, Group* group)
         return nullptr;
     };
 
-    if (Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
-        if (leader != bot)
-            if (Unit* target = combatTargetOf(leader))
+    Player* anchorLeader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
+    if (anchorLeader == bot)
+        anchorLeader = nullptr;
+
+    if (anchorLeader)
+        if (Unit* target = combatTargetOf(anchorLeader))
+            if (CompanionFightInReach(bot, anchorLeader, target))
                 return target;
 
     for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
@@ -4418,7 +4486,8 @@ Unit* FindGroupCombatTarget(Player* bot, Group* group)
         if (!member || member == bot)
             continue;
         if (Unit* target = combatTargetOf(member))
-            return target;
+            if (CompanionFightInReach(bot, anchorLeader, target))
+                return target;
     }
     return nullptr;
 }
@@ -5643,7 +5712,10 @@ void UpdateHealer(Player* bot, uint32 diff, BotAIState& state)
     // then never heals and the group dies. Stays well inside heal range (80%) so the healer does not walk into melee reach of the boss.
     bool allyOutOfReach = healTarget != bot &&
         (bot->GetDistance(healTarget) > healRange || !bot->IsWithinLOSInMap(healTarget));
-    if (allyOutOfReach)
+    // CoA: walking to the ally is a companion-derived move. Do it only when that companion is
+    // alive and still with the group -- a dead bot's doorway is not a place to run to.
+    bool mayWalkToAlly = CompanionAllyInReach(bot, healTarget);
+    if (allyOutOfReach && mayWalkToAlly)
     {
         BotMovement::Chase(bot, MoveOwner::Combat, healTarget, ChaseRange(0.0f, healRange * 0.8f));
         return;
@@ -5652,7 +5724,7 @@ void UpdateHealer(Player* bot, uint32 diff, BotAIState& state)
     {
         BotMovement::Chase(bot, MoveOwner::Combat, threat, ChaseRange(RANGED_ENGAGE_DISTANCE * 0.7f, RANGED_ENGAGE_DISTANCE));
     }
-    else if (bot->GetDistance(healTarget) > healRange)
+    else if (bot->GetDistance(healTarget) > healRange && mayWalkToAlly)
     {
         BotMovement::Chase(bot, MoveOwner::Combat, healTarget, ChaseRange(0.0f, healRange - 5.0f));
         return;

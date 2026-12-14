@@ -493,6 +493,35 @@ CoaBots.Economy.PriceSpreadMinPercent = 5
 CoaBots.Economy.PriceSpreadMaxPercent = 10
 
 ###################################################################################################
+# PARTY MOVEMENT / REGROUP
+###################################################################################################
+#
+#    Bots follow and support the group leader, not each other. When a companion (alive or dead) is
+#    far from the leader, neither its position nor the mobs it pulled become a movement target for
+#    the other bots: they hold position or walk back to the leader instead of running over to it.
+#    Long-distance regrouping stays an explicit command -- the CoABotUI button "传送到我这"
+#    (TELEPORT) teleports the bots to the player (BotMgr::TeleportBotsToPlayer), it never asks
+#    them to run. Dungeons, raids and battlegrounds are out of scope here: pulling and regrouping
+#    there are deliberate (auto-dungeon, straggler recovery, BG target selection).
+#
+#    CoaBots.Move.IgnoreAllyAnchors
+#        Description: 1 = a bot never takes another companion's position or fight as its own
+#                     movement target when that companion is dead or farther than
+#                     Follow.MaxLeadDistance from the leader. 0 = previous behaviour (inherit the
+#                     fight of any group member, however far away).
+#        Default:     1
+#
+#    CoaBots.Follow.MaxLeadDistance
+#        Description: Yards from the group leader beyond which a companion counts as left behind;
+#                     its fight is no longer inherited and it is not walked to. 0 = no range cap
+#                     (only the dead/gone companion rule stays active).
+#        Default:     40
+#
+
+CoaBots.Move.IgnoreAllyAnchors = 1
+CoaBots.Follow.MaxLeadDistance = 40
+
+###################################################################################################
 # COMBAT INTELLIGENCE
 ###################################################################################################
 #
