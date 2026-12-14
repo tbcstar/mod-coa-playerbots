@@ -126,6 +126,27 @@ inline Plan PlanAssignments(std::vector<Candidate> const& candidates, uint32 wan
 
     return plan;
 }
+
+// Rows the plan does not name, i.e. the rows a rebalance has to delete for the table to end up
+// holding exactly the planned roster. Writing the plan alone never converges: a smaller run leaves
+// the previous run's extra guids in place, and a class that is now excluded keeps the rows an older
+// build wrote for it, so the table only ever grows.
+inline std::vector<uint32> RowsOutsidePlan(std::vector<uint32> const& existingGuids, Plan const& plan)
+{
+    std::vector<uint32> planned;
+    planned.reserve(plan.rows.size());
+    for (PlanRow const& row : plan.rows)
+        planned.push_back(row.guid);
+    std::sort(planned.begin(), planned.end());
+
+    std::vector<uint32> outside;
+    outside.reserve(existingGuids.size());
+    for (uint32 guid : existingGuids)
+        if (!std::binary_search(planned.begin(), planned.end(), guid))
+            outside.push_back(guid);
+    std::sort(outside.begin(), outside.end());
+    return outside;
+}
 }
 
 #endif

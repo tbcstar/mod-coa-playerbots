@@ -1,4 +1,4 @@
-// Unit tests for BotRoleRoster::PlanAssignments (header-only, no database).
+// Unit tests for BotRoleRoster::PlanAssignments and RowsOutsidePlan (header-only, no database).
 // Build (from the module directory):
 //   cl /nologo /EHsc /O2 /std:c++17 /I..\src role_roster_tests.cpp /Fe:role_roster_tests.exe
 #include "BotRoleRosterPlan.h"
@@ -116,6 +116,55 @@ int main()
         Check(plan.skipped == 1, "candidate counted as skipped");
         BotRoleRoster::Plan const empty = BotRoleRoster::PlanAssignments({}, 1, 1, 1, capable);
         Check(empty.rows.empty() && empty.notes.size() == 3, "empty roster reports three shortfalls");
+    }
+
+    // Reconciliation, the 253 case: a table a 100/100/200 run filled (400 rows) plus nine rows a
+    // manual switch left behind holds 409; a 100/100/150 plan names 350, so exactly 59 rows are
+    // outside it. Overwriting the plan without deleting them is what left the table at 409.
+    {
+        std::vector<BotRoleRoster::Candidate> candidates;
+        for (uint32 i = 0; i < 100; ++i)
+            candidates.push_back(Make(1 + i, 20));
+        for (uint32 i = 0; i < 100; ++i)
+            candidates.push_back(Make(101 + i, 12));
+        for (uint32 i = 0; i < 200; ++i)
+            candidates.push_back(Make(201 + i, 30));
+
+        BotRoleRoster::Plan const oldPlan = BotRoleRoster::PlanAssignments(candidates, 100, 100, 200, capable);
+        std::vector<uint32> existing;
+        for (BotRoleRoster::PlanRow const& row : oldPlan.rows)
+            existing.push_back(row.guid);
+        for (uint32 guid = 9001; guid < 9010; ++guid)
+            existing.push_back(guid);
+        Check(existing.size() == 409, "table holds 409 rows before the smaller rebalance");
+
+        BotRoleRoster::Plan const plan = BotRoleRoster::PlanAssignments(candidates, 100, 100, 150, capable);
+        Check(plan.rows.size() == 350, "350 planned rows for 100/100/150");
+        std::vector<uint32> const outside = BotRoleRoster::RowsOutsidePlan(existing, plan);
+        Check(outside.size() == 59, "exactly 59 rows outside the plan are removed");
+
+        std::vector<uint32> reconciled;
+        for (BotRoleRoster::PlanRow const& row : plan.rows)
+            reconciled.push_back(row.guid);
+        Check(reconciled.size() == 350, "table converges to the declared 350");
+        Check(BotRoleRoster::RowsOutsidePlan(reconciled, plan).empty(), "a second real run removes nothing");
+    }
+
+    // An excluded class keeps no rows: its guids are not candidates, so the plan cannot name them.
+    {
+        std::vector<BotRoleRoster::Candidate> candidates;
+        for (uint32 i = 0; i < 40; ++i)
+            candidates.push_back(Make(1 + i, 20));
+        std::vector<uint32> existing;
+        for (uint32 guid = 1; guid <= 50; ++guid)
+            existing.push_back(guid); // guids 41..50 are the excluded class left over from an older build
+        BotRoleRoster::Plan const plan = BotRoleRoster::PlanAssignments(candidates, 20, 0, 20, capable);
+        std::vector<uint32> const outside = BotRoleRoster::RowsOutsidePlan(existing, plan);
+        bool excludedGone = true;
+        for (uint32 guid = 41; guid <= 50; ++guid)
+            excludedGone = excludedGone && std::find(outside.begin(), outside.end(), guid) != outside.end();
+        Check(excludedGone, "rows of an excluded class are outside the plan");
+        Check(plan.rows.size() == 40 && outside.size() == 10, "reconciled table keeps only the 40 candidates");
     }
 
     std::printf(failures == 0 ? "role_roster_tests: all checks passed\n" : "role_roster_tests: %d FAILURES\n", failures);

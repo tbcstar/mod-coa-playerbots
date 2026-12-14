@@ -1092,17 +1092,33 @@ public:
         uint32 const excludedCandidates = uint32(candidatesBefore - candidates.size());
 
         std::string const excludedSql = BotClassPool::ToSqlList(excludedClasses);
-        uint32 prunedRows = 0;
+        auto joinGuids = [](std::vector<uint32> const& guids)
+        {
+            std::string joined;
+            for (uint32 guid : guids)
+            {
+                if (!joined.empty())
+                    joined += ",";
+                joined += std::to_string(guid);
+            }
+            return joined;
+        };
+
+        // Rows an older build wrote for a class that is excluded now. They are collected here and
+        // deleted after the dry-run gate, together with every other row the plan does not name.
+        std::vector<uint32> staleRows;
         if (!excludedSql.empty())
         {
             if (QueryResult stale = CharacterDatabase.Query(
-                "SELECT COUNT(*) FROM coa_bot_role r JOIN characters c ON c.guid = r.guid WHERE c.class IN ({})", excludedSql))
-                prunedRows = stale->Fetch()[0].Get<uint32>();
-
-            if (prunedRows)
-                CharacterDatabase.Execute(
-                    "DELETE r FROM coa_bot_role r JOIN characters c ON c.guid = r.guid WHERE c.class IN ({})", excludedSql);
+                "SELECT r.guid FROM coa_bot_role r JOIN characters c ON c.guid = r.guid WHERE c.class IN ({}) ORDER BY r.guid",
+                excludedSql))
+            {
+                do
+                    staleRows.push_back(stale->Fetch()[0].Get<uint32>());
+                while (stale->NextRow());
+            }
         }
+        uint32 const prunedRows = uint32(staleRows.size());
 
         auto capable = [](uint8 classId, BotRoleRoster::Role role)
         {
@@ -1112,6 +1128,12 @@ public:
             return BotAI::FindSpecForRole(classId, mapped) != 0;
         };
 
+        // The rebalance declares the roster, so the table has to end up holding exactly the planned
+        // rows. Writing the plan alone never converges: overwriting the rows it names leaves every
+        // other row in place, so a 100/100/150 run over a table a bigger run had filled kept the
+        // extra guids (253 grew to 409 rows that way) and the excluded class kept the rows the old
+        // build wrote for it. The reconciliation below deletes them, which is what makes a second
+        // real run a no-op.
         BotRoleRoster::Plan const plan = BotRoleRoster::PlanAssignments(candidates, wantTanks, wantHealers, wantDps, capable);
         handler->PSendSysMessage("BotRoleRoster: plan candidates={} rows={} tank={} healer={} dps={} skipped={} batch={}",
             candidates.size(), plan.rows.size(), plan.tanks, plan.healers, plan.dps, plan.skipped, batchSize);
@@ -1125,25 +1147,57 @@ public:
             handler->SendSysMessage("BotRoleRoster: dry run -- nothing written.");
             return true;
         }
+        if (plan.rows.empty())
+        {
+            handler->SendSysMessage("BotRoleRoster: the plan is empty -- refusing to wipe coa_bot_role.");
+            return false;
+        }
 
-        CharacterDatabase.Execute(
+        // Synchronous writes from here on: the reconciliation below reports counts read back from the
+        // database right after the writes, so "written 350, table 350" is the state a login sees.
+        CharacterDatabase.DirectExecute(
             "CREATE TABLE IF NOT EXISTS coa_bot_role_backup (guid INT UNSIGNED NOT NULL, role VARCHAR(8) NOT NULL, "
             "spec INT UNSIGNED NOT NULL DEFAULT 0, backed_up_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (guid))");
+
+        uint32 removed = 0;
+        if (!staleRows.empty())
+        {
+            CharacterDatabase.DirectExecute("DELETE FROM coa_bot_role WHERE guid IN ({})", joinGuids(staleRows));
+            for (uint32 guid : staleRows)
+                BotRoleRoster::Forget(guid);
+            LOG_INFO("module.coa-playerbots", "BotRoleRoster: dropped {} row(s) of excluded classes.", staleRows.size());
+            removed += uint32(staleRows.size());
+        }
+
+        std::vector<uint32> existing;
+        if (QueryResult rows = CharacterDatabase.Query("SELECT guid FROM coa_bot_role ORDER BY guid"))
+        {
+            do
+                existing.push_back(rows->Fetch()[0].Get<uint32>());
+            while (rows->NextRow());
+        }
+        std::vector<uint32> const outside = BotRoleRoster::RowsOutsidePlan(existing, plan);
+        if (!outside.empty())
+        {
+            CharacterDatabase.DirectExecute("DELETE FROM coa_bot_role WHERE guid IN ({})", joinGuids(outside));
+            for (uint32 guid : outside)
+                BotRoleRoster::Forget(guid);
+            removed += uint32(outside.size());
+            LOG_INFO("module.coa-playerbots",
+                "BotRoleRoster: dropped {} row(s) the plan does not name (left over from an earlier run or a manual switch).",
+                outside.size());
+        }
 
         uint32 written = 0;
         for (size_t start = 0; start < plan.rows.size(); start += batchSize)
         {
             size_t const end = std::min(start + size_t(batchSize), plan.rows.size());
-            std::string guids;
+            std::vector<uint32> batchGuids;
             for (size_t i = start; i < end; ++i)
-            {
-                if (!guids.empty())
-                    guids += ",";
-                guids += std::to_string(plan.rows[i].guid);
-            }
-            CharacterDatabase.Execute(
+                batchGuids.push_back(plan.rows[i].guid);
+            CharacterDatabase.DirectExecute(
                 "INSERT IGNORE INTO coa_bot_role_backup (guid, role, spec) SELECT guid, role, spec FROM coa_bot_role WHERE guid IN ({})",
-                guids);
+                joinGuids(batchGuids));
             for (size_t i = start; i < end; ++i)
             {
                 BotRoleRoster::Assign(plan.rows[i].guid, plan.rows[i].role, plan.rows[i].spec);
@@ -1167,8 +1221,19 @@ public:
                 else if (role == "dps") dbDps = count;
             } while (stats->NextRow());
         }
-        handler->PSendSysMessage("BotRoleRoster: written {} rows -- coa_bot_role now tank={} healer={} dps={} (apply on next login/rebalance).",
-            written, dbTanks, dbHealers, dbDps);
+        uint32 dbTotal = 0;
+        if (QueryResult total = CharacterDatabase.Query("SELECT COUNT(*) FROM coa_bot_role"))
+            dbTotal = total->Fetch()[0].Get<uint32>();
+        handler->PSendSysMessage("BotRoleRoster: declared {} rows, wrote {}, removed {} -- coa_bot_role now {} row(s) tank={} healer={} dps={} (apply on next login/rebalance).",
+            plan.rows.size(), written, removed, dbTotal, dbTanks, dbHealers, dbDps);
+        if (dbTotal != plan.rows.size() || dbTanks != plan.tanks || dbHealers != plan.healers || dbDps != plan.dps)
+        {
+            LOG_ERROR("module.coa-playerbots",
+                "BotRoleRoster: NOT CONVERGED -- plan rows={} tank={} healer={} dps={} but coa_bot_role holds {} (tank {} healer {} dps {}).",
+                plan.rows.size(), plan.tanks, plan.healers, plan.dps, dbTotal, dbTanks, dbHealers, dbDps);
+            handler->PSendSysMessage("BotRoleRoster: NOT CONVERGED -- plan {} (tank {} healer {} dps {}) but the table holds {} (tank {} healer {} dps {}). Check the server log.",
+                plan.rows.size(), plan.tanks, plan.healers, plan.dps, dbTotal, dbTanks, dbHealers, dbDps);
+        }
         return true;
     }
 
