@@ -36,7 +36,7 @@ CoaBots.CustomRaces.Enable = 1
 # 决定常驻在线规模。默认 50 = 50 个机器人常驻（填随机本/战场的最小规模），
 # 若把 AutoLogin.MaxCount 调小，务必同步把本值调到不超过它（DefaultCount > MaxCount
 # 会在首次启动时突破上限，因为新建机器人默认「创建即登录」）。
-CoaBots.RandomSpawn.DefaultCount = 50
+CoaBots.RandomSpawn.DefaultCount = 350
 
 # 安全上限：单次 '.botcmd spawnrandom <count>' 调用无论请求多少，一次创建的机器人
 # 都不会超过此数量。每个机器人都是现有 80 级测试角色的同步数据库克隆，
@@ -79,7 +79,7 @@ CoaBots.RandomSpawn.AccountPrefix = "CoaBotHost"
 # 关键约束：首次启动播种时新机器人「创建即登录」，不受本上限约束，因此
 # CoaBots.RandomSpawn.DefaultCount 必须 ≤ 本值，否则空库首次启动会超过 50。
 CoaBots.AutoLoginOnStartup = 1
-CoaBots.AutoLogin.MaxCount = 50
+CoaBots.AutoLogin.MaxCount = 380
 
 # 启动时是否允许「登记表为空自动播种」（仅在上面的 AutoLoginOnStartup = 1 时生效）。
 # 设 0 = 空库时只记录日志、不创建任何机器人。
@@ -98,7 +98,7 @@ CoaBots.AutoLogin.BatchIntervalMs = 500
 # 不想自动调节时把它设为 0。
 CoaBots.Adaptive.Enable = 1
 # 目标在线机器人数量（真实玩家不计入、也不会被下线）。
-CoaBots.Adaptive.TargetOnline = 50
+CoaBots.Adaptive.TargetOnline = 350
 # 低/高水位：online ≤ Low 才补、online > High 才下线，两者之间不动（迟滞防抖）。
 # 0 = 按 TargetOnline 的 80% / 120% 自动算。
 CoaBots.Adaptive.LowWatermark = 0
@@ -106,8 +106,8 @@ CoaBots.Adaptive.HighWatermark = 0
 # 检查间隔（毫秒）。
 CoaBots.Adaptive.CheckIntervalMs = 60000
 # 每轮最多补上线 / 下线几个；补上线仍按 AutoLogin.BatchSize / BatchIntervalMs 节流。
-CoaBots.Adaptive.MaxLoginsPerCycle = 10
-CoaBots.Adaptive.MaxLogoutsPerCycle = 10
+CoaBots.Adaptive.MaxLoginsPerCycle = 30
+CoaBots.Adaptive.MaxLogoutsPerCycle = 0
 # 动作后的冷却（毫秒，0 = 用 CheckIntervalMs），避免连续动作。
 CoaBots.Adaptive.CooldownMs = 0
 # 刚上线不足这么久（毫秒）的机器人不参与下线；0 = 不限制。
@@ -118,7 +118,7 @@ CoaBots.Adaptive.LogoutMinOnlineMs = 120000
 # BgWaitSeconds 秒后，才按 MaxBotsPerDemand 拉一批（沿用 AutoLogin 的批次节奏与注册表守卫）；
 # 长时间没人用（IdleSeconds，且不在组队/战斗/副本/战场）的机器人走正常登出回收。
 # 想恢复旧的常驻人口：把 CoaBots.Adaptive.TargetOnline 设成目标数（例如 50）即可，本组键随之失效。
-CoaBots.Lazy.Enable = 1
+CoaBots.Lazy.Enable = 0
 CoaBots.Lazy.LfgWaitSeconds = 180
 CoaBots.Lazy.BgWaitSeconds = 60
 CoaBots.Lazy.IdleSeconds = 600
@@ -126,7 +126,7 @@ CoaBots.Lazy.IdleSeconds = 600
 # seconds (bounded loop) instead of being dropped after a single miss.
 CoaBots.Lazy.RetrySeconds = 30
 CoaBots.Lazy.MaxBotsPerDemand = 25
-CoaBots.Lazy.MaxOnlineHardCap = 100
+CoaBots.Lazy.MaxOnlineHardCap = 380
 CoaBots.Lazy.AllowManualSpawn = 1
 CoaBots.Lazy.NotifyPlayerOnWait = 1
 CoaBots.Lazy.NotifyText = "正在为你调配队友，约 3 分钟"
@@ -150,7 +150,7 @@ CoaBots.BGFill.TargetPlayersPerTeam = 10
 CoaBots.LfgFill.Enable = 1
 # 真实玩家排随机本时的补位（1 = 开，0 = 关）。开启后玩家排队等到下面 WaitMs 仍没有自然匹配，
 # 就用同阵营、等级合适的在线机器人补齐缺位；玩家不想被塞机器人时把它关掉即可。测试服建议 1，线上默认 0。
-CoaBots.LfgFill.PlayerQueue.Enable = 1
+CoaBots.LfgFill.PlayerQueue.Enable = 0
 # 玩家排队后的等待窗口（毫秒）：窗口内若有真实玩家一起匹配成功，补位自动取消。
 CoaBots.LfgFill.PlayerQueue.WaitMs = 15000
 
@@ -193,7 +193,7 @@ CoaBots.RoleRoster.Enable = 1
 # 玩家角色永远不会被选为切换目标。
 # 没有周期扫描：进队评估一次，同一机器人在同一队伍里只切一次（离组/解散清记录）；离开队伍
 # 不触发补位。战斗中进组的机器人跳过且不重试，等下一次进组或手动切换。
-CoaBots.RoleSwitch.Enable = 0
+CoaBots.RoleSwitch.Enable = 1
 # 同一机器人两次自动切换之间的冷却（毫秒）。
 CoaBots.RoleSwitch.CooldownMs = 120000
 # 进组时若队伍缺坦/缺奶，是否自动切一次（0 = 只记录不切）。
