@@ -26,6 +26,7 @@
  */
 
 #include "BotSpawnRandom.h"
+#include "BotClassPool.h"
 #include "BotLevelBracketPolicy.h"
 #include "BotGear.h"
 #include "BotGearPolicy.h"
@@ -71,39 +72,12 @@
 #include <utility>
 #include <vector>
 
-// Classes excluded from every bot spawning path (AiPlayerbot.ExcludedBotClasses and
-// CoaBots.ExcludedBotClasses, comma separated). Parsed the same way as the race list so both
-// spellings work; an empty list excludes nothing.
+// Classes excluded from every bot spawning path. The list itself is parsed by BotClassPool so the
+// spawner, the roster rebuild and the login paths all agree on what an excluded class is.
 static std::unordered_set<uint8> GetExcludedBotClasses()
 {
-    std::string excludedStr = sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", "")
-        + "," + sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", "");
-
-    std::unordered_set<uint8> excluded;
-    std::stringstream ss(excludedStr);
-    std::string token;
-    while (std::getline(ss, token, ','))
-    {
-        size_t start = token.find_first_not_of(" \t\r\n\"'");
-        size_t end = token.find_last_not_of(" \t\r\n\"'");
-        if (start == std::string::npos || end == std::string::npos)
-            continue;
-
-        std::string clean = token.substr(start, end - start + 1);
-        if (clean.empty())
-            continue;
-
-        try
-        {
-            size_t consumed = 0;
-            unsigned long classId = std::stoul(clean, &consumed);
-            if (consumed == clean.size() && classId > 0 && classId <= 255)
-                excluded.insert(static_cast<uint8>(classId));
-        }
-        catch (...) {}
-    }
-
-    return excluded;
+    return BotClassPool::Merge(sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", ""),
+        sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", ""));
 }
 
 static bool IsBotClassExcluded(uint8 classId)
@@ -2981,10 +2955,23 @@ bool HasPendingRandomSpawns()
 
 }
 
+bool BotSpawn::IsClassExcluded(uint8 classId)
+{
+    return IsBotClassExcluded(classId);
+}
+
 void BotSpawn::FreshenBot(Player* bot, uint8 level)
 {
     if (!bot)
         return;
+
+    if (IsBotClassExcluded(bot->getClass()))
+    {
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr: refusing to freshen '{}' -- class {} is excluded from the companion pool.",
+            bot->GetName(), uint32(bot->getClass()));
+        return;
+    }
 
     uint8 targetLevel = level ? level : bot->GetLevel();
     uint32 const spellsBefore = uint32(bot->GetSpellMap().size());

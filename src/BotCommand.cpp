@@ -4,6 +4,7 @@
 #include "BotPerformance.h"
 #include "BotMovement.h"
 #include "BotBattlegroundFill.h"
+#include "BotClassPool.h"
 #include "BotEconomy.h"
 #include "BotFormations.h"
 #include "BotLfgFill.h"
@@ -100,6 +101,7 @@ public:
             { "learnspec",    HandleBotLearnSpecCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
     { "roles",         HandleBotRolesCommand,         rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
     { "rolesrebalance", HandleBotRolesRebalanceCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+{ "purgeexcluded",  HandleBotPurgeExcludedCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
     { "roleswitch",    HandleBotRolesSwitchCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "itemfit",      HandleBotItemFitCommand,      rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "follow",       HandleBotFollowCommand,       rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
@@ -569,6 +571,13 @@ public:
         uint8 targetLevel = uint8(std::min<uint32>(level && *level ? *level : 60u, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)));
 
         Player* online = sBotMgr->FindBotPlayer(*charLowGuid);
+        if (online && BotSpawn::IsClassExcluded(online->getClass()))
+        {
+            if (handler)
+                handler->PSendSysMessage("BotMgr: refusing to freshen '{}' -- class {} is excluded from the companion pool.",
+                    online->GetName(), uint32(online->getClass()));
+            return true;
+        }
         if (online)
         {
             BotSpawn::FreshenBot(online, targetLevel);
@@ -1068,6 +1077,33 @@ public:
             candidates.push_back(BotRoleRoster::Candidate{fields[0].Get<uint32>(), fields[1].Get<uint8>()});
         } while (result->NextRow());
 
+        // An excluded class must never be written back into the roster: the old build happily
+        // re-added every companion character it found, which is how stormbringer characters kept
+        // reappearing after they had been excluded from spawning.
+        std::unordered_set<uint8> const excludedClasses = BotClassPool::Merge(
+            sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", ""),
+            sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", ""));
+        size_t const candidatesBefore = candidates.size();
+        candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+            [&excludedClasses](BotRoleRoster::Candidate const& candidate)
+            {
+                return !BotClassPool::AdmitsClass(excludedClasses, candidate.classId);
+            }), candidates.end());
+        uint32 const excludedCandidates = uint32(candidatesBefore - candidates.size());
+
+        std::string const excludedSql = BotClassPool::ToSqlList(excludedClasses);
+        uint32 prunedRows = 0;
+        if (!excludedSql.empty())
+        {
+            if (QueryResult stale = CharacterDatabase.Query(
+                "SELECT COUNT(*) FROM coa_bot_role r JOIN characters c ON c.guid = r.guid WHERE c.class IN ({})", excludedSql))
+                prunedRows = stale->Fetch()[0].Get<uint32>();
+
+            if (prunedRows)
+                CharacterDatabase.Execute(
+                    "DELETE r FROM coa_bot_role r JOIN characters c ON c.guid = r.guid WHERE c.class IN ({})", excludedSql);
+        }
+
         auto capable = [](uint8 classId, BotRoleRoster::Role role)
         {
             BotRole mapped = role == BotRoleRoster::Role::Tank ? BotRole::Tank
@@ -1079,6 +1115,9 @@ public:
         BotRoleRoster::Plan const plan = BotRoleRoster::PlanAssignments(candidates, wantTanks, wantHealers, wantDps, capable);
         handler->PSendSysMessage("BotRoleRoster: plan candidates={} rows={} tank={} healer={} dps={} skipped={} batch={}",
             candidates.size(), plan.rows.size(), plan.tanks, plan.healers, plan.dps, plan.skipped, batchSize);
+        if (excludedCandidates || prunedRows)
+            handler->PSendSysMessage("BotRoleRoster: excluded classes {} -- dropped {} candidate(s) and {} stale row(s).",
+                excludedSql.empty() ? "none" : excludedSql, excludedCandidates, prunedRows);
         for (std::string const& note : plan.notes)
             handler->SendSysMessage("BotRoleRoster: " + note);
         if (dryRun)
@@ -1130,6 +1169,59 @@ public:
         }
         handler->PSendSysMessage("BotRoleRoster: written {} rows -- coa_bot_role now tank={} healer={} dps={} (apply on next login/rebalance).",
             written, dbTanks, dbHealers, dbDps);
+        return true;
+    }
+
+    // Removes every companion whose class is excluded from the pool: it leaves any party it is in,
+    // logs out, and its roster row is deleted. Idempotent -- a second run reports zero on all counts.
+    static bool HandleBotPurgeExcludedCommand(ChatHandler* handler)
+    {
+        std::unordered_set<uint8> const excludedClasses = BotClassPool::Merge(
+            sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", ""),
+            sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", ""));
+        std::string const excludedSql = BotClassPool::ToSqlList(excludedClasses);
+        if (excludedSql.empty())
+        {
+            handler->SendSysMessage("purgeexcluded: no class is excluded (AiPlayerbot.ExcludedBotClasses / CoaBots.ExcludedBotClasses are empty).");
+            return false;
+        }
+
+        QueryResult result = CharacterDatabase.Query(
+            "SELECT c.guid FROM characters c WHERE c.class IN ({}) AND c.account IN (SELECT accountId FROM coa_bot_accounts) ORDER BY c.guid",
+            excludedSql);
+        if (!result)
+        {
+            handler->PSendSysMessage("purgeexcluded: no companion character of class {} is left.", excludedSql);
+            return true;
+        }
+
+        std::vector<ObjectGuid::LowType> guids;
+        do
+        {
+            guids.push_back(result->Fetch()[0].Get<uint32>());
+        } while (result->NextRow());
+
+        uint32 leftParties = 0;
+        uint32 loggedOut = 0;
+        for (ObjectGuid::LowType guid : guids)
+        {
+            Player* bot = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(guid));
+            if (!bot)
+                continue;
+            if (bot->GetGroup())
+            {
+                bot->RemoveFromGroup(GROUP_REMOVEMETHOD_LEAVE);
+                ++leftParties;
+            }
+            sBotMgr->DespawnBot(guid, handler);
+            ++loggedOut;
+        }
+
+        CharacterDatabase.Execute("DELETE r FROM coa_bot_role r JOIN characters c ON c.guid = r.guid WHERE c.class IN ({})", excludedSql);
+
+        handler->PSendSysMessage("purgeexcluded: class {} -- {} companion(s) found, {} left their party, {} logged out, roster rows deleted.",
+            excludedSql, guids.size(), leftParties, loggedOut);
+        handler->SendSysMessage("purgeexcluded: characters stay on disk (not deleted); run it again to confirm it is a no-op.");
         return true;
     }
 

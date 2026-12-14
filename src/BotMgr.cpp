@@ -4,6 +4,7 @@
 #include "training/TrainingArenaManager.h"
 #include "engine/BotDebugLog.h"
 #include "BotMgr.h"
+#include "BotClassPool.h"
 #include "BotAddonChat.h"
 #include "BotProtectionPolicy.h"
 #include "BotProgression.h"
@@ -1309,6 +1310,13 @@ ObjectGuid::LowType BotMgr::FindEligibleOfflineBot(TeamId team, uint8 minLevel, 
         "AND NOT EXISTS (SELECT 1 FROM guild_member gm WHERE gm.guid = c.guid) "
         "AND NOT EXISTS (SELECT 1 FROM group_member grm WHERE grm.memberGuid = c.guid)",
         idList, uint32(minLevel), uint32(maxLevel));
+
+    // A class excluded from the pool must never be pulled back in by the login planner either.
+    std::string const excludedClassesSql = BotClassPool::ToSqlList(BotClassPool::Merge(
+        sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", ""),
+        sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", "")));
+    if (!excludedClassesSql.empty())
+        query += Acore::StringFormat(" AND c.class NOT IN ({})", excludedClassesSql);
     QueryResult chars = CharacterDatabase.Query(query);
     if (!chars)
         return 0;
@@ -3856,6 +3864,19 @@ void BotMgr::DoRollPass(WorldSession* session, Roll* roll)
     session->HandleLootRoll(packet);
 }
 
+// Extra SQL for the auto-login candidate query: the optional custom-race filter plus the classes
+// that must never be logged in (AiPlayerbot.ExcludedBotClasses / CoaBots.ExcludedBotClasses).
+static std::string AutoLoginExtraFilters()
+{
+    std::string filters = CustomRacesOff() ? " AND c.race BETWEEN 1 AND 11" : "";
+    std::string const excluded = BotClassPool::ToSqlList(BotClassPool::Merge(
+        sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", ""),
+        sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", "")));
+    if (!excluded.empty())
+        filters += Acore::StringFormat(" AND c.class NOT IN ({})", excluded);
+    return filters;
+}
+
 uint32 BotMgr::QueueAllBotsForAutoLogin(uint32 maxCountOverride)
 {
     uint32 maxBots = maxCountOverride > 0
@@ -3882,7 +3903,7 @@ uint32 BotMgr::QueueAllBotsForAutoLogin(uint32 maxCountOverride)
         "LEFT JOIN mod_coa_bot_guild_gather_orders go ON c.guid = go.bot_guid "
         "WHERE c.account IN ({}){} "
         "ORDER BY (gm.guildid IS NOT NULL OR go.bot_guid IS NOT NULL) DESC, c.guid ASC",
-        idList, CustomRacesOff() ? " AND c.race BETWEEN 1 AND 11" : ""
+        idList, AutoLoginExtraFilters()
     );
     if (!chars)
         return 0;

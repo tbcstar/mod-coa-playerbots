@@ -1,4 +1,5 @@
 #include "BotRoleSwitch.h"
+#include "BotSpawnRandom.h"
 
 #include "BotAI.h"
 #include "ClassSpecRoles.h"
@@ -26,6 +27,11 @@ namespace
 
     bool Capable(uint8 classId, BotRoleRoster::Role role)
     {
+        // An excluded class must not be handed a role either: the roster would then keep asking for
+        // a companion that must never enter the pool again.
+        if (BotSpawn::IsClassExcluded(classId))
+            return false;
+
         BotRole mapped = BotRole::Dps;
         switch (role)
         {

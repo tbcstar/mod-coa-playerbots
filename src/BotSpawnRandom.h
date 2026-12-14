@@ -114,6 +114,10 @@ void SpawnCustomBots(uint32 count, uint8 level, uint8 forcedClassId = 0, uint32 
 // character's current level.
 void FreshenBot(Player* bot, uint8 level);
 
+// True when the class is excluded from the companion pool by AiPlayerbot.ExcludedBotClasses or
+// CoaBots.ExcludedBotClasses. Spawning, the roster rebuild and FreshenBot all consult this.
+bool IsClassExcluded(uint8 classId);
+
 // True while SpawnRandomBots or SpawnLeveledBots still have characters waiting in their gradual
 // creation queues. StartupAutoLogin uses it to wait for the seeding burst before logging bots in.
 bool HasPendingRandomSpawns();
