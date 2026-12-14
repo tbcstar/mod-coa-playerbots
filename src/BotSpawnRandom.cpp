@@ -38,6 +38,7 @@
 #include "engine/BotRuleset.h"
 #include "SpellMgr.h"
 #include "BotProgression.h"
+#include "BotRoleRoster.h"
 #include "BotTaxi.h"
 #include "BotTalentBuilds.h"
 #include "CharacterCache.h"
@@ -2951,6 +2952,25 @@ void BotSpawn::FreshenBot(Player* bot, uint8 level)
 
     uint8 targetLevel = level ? level : bot->GetLevel();
     uint32 const spellsBefore = uint32(bot->GetSpellMap().size());
+
+    // The roster owns the role and the role owns the specialization. When a stored specialization
+    // disagrees with what the roster asks for, re-apply it through the real learn-specialization
+    // path first: otherwise the bot keeps restoring a rotation that does not match its role.
+    BotRoleRoster::Assigned assigned;
+    if (BotRoleRoster::Find(bot->GetGUID().GetCounter(), assigned))
+    {
+        BotRole const targetRole = assigned.role == BotRoleRoster::Role::Tank ? BotRole::Tank
+            : assigned.role == BotRoleRoster::Role::Healer ? BotRole::Healer
+            : BotRole::Dps;
+        uint32 const targetSpec = BotAI::FindSpecForRole(bot->getClass(), targetRole, assigned.spec);
+        uint32 const storedSpec = bot->GetPlayerSetting("core.ascension_active_spec", 0).value;
+        if (targetSpec && storedSpec != targetSpec)
+        {
+            LOG_INFO("module.coa-playerbots", "BotMgr: freshening '{}' onto the roster specialization {} ({} stored).",
+                bot->GetName(), targetSpec, storedSpec);
+            sBotMgr->LearnSpecialization(bot->GetGUID().GetCounter(), targetSpec, nullptr);
+        }
+    }
 
     ApplyFreshBotSetup(bot, targetLevel);
     bot->SaveToDB(false, false);
