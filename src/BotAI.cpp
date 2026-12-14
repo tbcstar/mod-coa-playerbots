@@ -235,6 +235,15 @@ struct BotAIState
     bool awaitingRezGrace = false;
     uint32 deathReleaseGraceMs = 0;
 
+    // Spirit-release watchdog (see UpdateDeathHandling / ForceStuckSpiritRelease): how many
+    // releases in a row left the bot dead-but-not-a-ghost, how long that state has lasted, and
+    // the per-bot log rate limits that keep a wedged bot from flooding the log.
+    uint8 spiritReleaseFails = 0;
+    uint32 deadStuckMs = 0;
+    uint32 spiritReleaseLogMs = 0;
+    uint32 spiritReleaseSuppressed = 0;
+    uint32 stuckSpiritLogMs = 0;
+
     // Manual command from the bot-control addon -- see BotManualCommand's comment in BotAI.h.
     BotManualCommand manualCommand = BotManualCommand::None;
     ObjectGuid pullTargetGuid;
@@ -5831,6 +5840,8 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
     if (bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
     {
         state.awaitingRezGrace = false;
+        state.spiritReleaseFails = 0;
+        state.deadStuckMs = 0;
         state.ghostDurationMs += diff;
 
         // Failsafe: if a ghost has been unable to reach its corpse for > 3 minutes (e.g. unreachable terrain),
@@ -5840,6 +5851,10 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
             bot->ResurrectPlayer(0.5f, false);
             bot->SpawnCorpseBones();
             state.ghostDurationMs = 0;
+            // Standing up where it died put the bot back among whatever killed it: it died again
+            // within the minute and released again, one log line per death (the rate limit then
+            // hid the repetition). Come back at a hub like the camped-body path below does.
+            BotZoneProgression::RelocateBot(bot, true);
             return;
         }
 
@@ -5883,6 +5898,7 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
                 bot->SpawnCorpseBones();
                 state.ghostMoveFailMs = 0;
                 state.ghostDurationMs = 0;
+                BotZoneProgression::RelocateBot(bot, true);
                 return;
             }
 
@@ -5917,6 +5933,7 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
                 bot->SpawnCorpseBones();
                 state.ghostMoveFailMs = 0;
                 state.ghostDurationMs = 0;
+                BotZoneProgression::RelocateBot(bot, true);
             }
             return;
         }
@@ -6008,6 +6025,58 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
         // every tick until either combat ends or the request expires on its own.
     }
 
+    // Stuck-release watchdog: only counts once a release has actually failed (see the end of this
+    // function), so a normal death still gets its full resurrect grace period.
+    if (state.spiritReleaseFails > 0)
+    {
+        state.deadStuckMs += diff;
+        if (state.spiritReleaseFails >= 3 || state.deadStuckMs > 10000)
+        {
+            // Cleared in order of least disruption: settle the pending teleport, then drop a stale
+            // corpse record, and only then stand the bot up where it is.
+            uint32 const nowMs = getMSTime();
+            bool const logLine = !state.stuckSpiritLogMs || nowMs - state.stuckSpiritLogMs >= 60000;
+
+            if (bot->IsBeingTeleportedNear() || bot->IsBeingTeleportedFar())
+            {
+                sBotMgr->QueueTeleportAck(bot->GetSession());
+                if (logLine)
+                {
+                    LOG_WARN("module.coa-playerbots", "BotAI: bot '{}' failed to release its spirit {} time(s) in a row and is still mid-teleport; clearing the pending teleport so the next attempt can land.", bot->GetName(), uint32(state.spiritReleaseFails));
+                    state.stuckSpiritLogMs = nowMs ? nowMs : 1;
+                }
+                state.deadStuckMs = 0;
+                return;
+            }
+
+            if (Corpse* stale = bot->GetCorpse())
+            {
+                (void)stale;
+                bot->SpawnCorpseBones(false);
+                if (logLine)
+                {
+                    LOG_WARN("module.coa-playerbots", "BotAI: bot '{}' failed to release its spirit {} time(s) in a row; dropped the stale corpse record so the next release can create a fresh one.", bot->GetName(), uint32(state.spiritReleaseFails));
+                    state.stuckSpiritLogMs = nowMs ? nowMs : 1;
+                }
+                state.deadStuckMs = 0;
+                state.awaitingRezGrace = false;
+                return;
+            }
+
+            bot->ResurrectPlayer(0.5f, false);
+            bot->SpawnCorpseBones();
+            if (logLine)
+            {
+                LOG_WARN("module.coa-playerbots", "BotAI: bot '{}' failed to release its spirit {} time(s) in a row; revived it where it stands so it is not dead-locked.", bot->GetName(), uint32(state.spiritReleaseFails));
+                state.stuckSpiritLogMs = nowMs ? nowMs : 1;
+            }
+            state.spiritReleaseFails = 0;
+            state.deadStuckMs = 0;
+            state.awaitingRezGrace = false;
+            return;
+        }
+    }
+
     if (!state.awaitingRezGrace)
     {
         state.awaitingRezGrace = true;
@@ -6026,9 +6095,26 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
     WorldPacket repopPacket;
     repopPacket << uint8(0);
     bot->GetSession()->HandleRepopRequestOpcode(repopPacket);
-    LOG_INFO(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotAI: bot '{}' released its spirit on map {} at ({:.0f} {:.0f} {:.0f}); alive={} ghost={} map={} at ({:.0f} {:.0f} {:.0f}) teleportPending={}.",
-        bot->GetName(), deathMap, deathX, deathY, deathZ, bot->IsAlive(), bot->HasPlayerFlag(PLAYER_FLAGS_GHOST), bot->GetMapId(),
-        bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->IsBeingTeleportedNear() || bot->IsBeingTeleportedFar());
+    // One line per bot per ten minutes: a wedged bot retries on every grace expiry and would
+    // otherwise bury the log (the live incident produced 440k of these from a single bot), and a
+    // bot that dies every other minute is not news either -- the suppressed counter keeps it visible.
+    uint32 const releaseNowMs = getMSTime();
+    if (!state.spiritReleaseLogMs || releaseNowMs - state.spiritReleaseLogMs >= 600000)
+    {
+        std::string const suppressed = state.spiritReleaseSuppressed
+            ? (" [suppressed " + std::to_string(uint32(state.spiritReleaseSuppressed)) + " repeat(s) since the last line]")
+            : std::string();
+        LOG_INFO(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotAI: bot '{}' released its spirit on map {} at ({:.0f} {:.0f} {:.0f}); alive={} ghost={} map={} at ({:.0f} {:.0f} {:.0f}) teleportPending={}{}.",
+            bot->GetName(), deathMap, deathX, deathY, deathZ, bot->IsAlive(), bot->HasPlayerFlag(PLAYER_FLAGS_GHOST), bot->GetMapId(),
+            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->IsBeingTeleportedNear() || bot->IsBeingTeleportedFar(), suppressed);
+        state.spiritReleaseLogMs = releaseNowMs ? releaseNowMs : 1;
+        state.spiritReleaseSuppressed = 0;
+    }
+    else
+    {
+        if (state.spiritReleaseSuppressed < 0xFFFFFFFFu)
+            ++state.spiritReleaseSuppressed;
+    }
 
     // HandleRepopRequestOpcode -> Player::RepopAtGraveyard() calls TeleportTo() internally to
     // move the released ghost to its graveyard -- exactly like the module's own explicit
@@ -6039,6 +6125,20 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
     // while a bot that never died kept working -- this was the missing piece.
     if (bot->IsBeingTeleportedNear() || bot->IsBeingTeleportedFar())
         sBotMgr->QueueTeleportAck(bot->GetSession());
+
+    // Did the release actually turn the bot into a ghost? If not it is wedged in
+    // Player::BuildPlayerRepop(); the watchdog at the top of the non-ghost branch picks it up from
+    // here (3 attempts, or 10s, then ForceStuckSpiritRelease).
+    if (bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+    {
+        state.spiritReleaseFails = 0;
+        state.deadStuckMs = 0;
+        return;
+    }
+
+    if (state.spiritReleaseFails < 255)
+        ++state.spiritReleaseFails;
+    state.deadStuckMs = 0;
 }
 }
 
@@ -6415,6 +6515,8 @@ void Update(Player* bot, uint32 diff)
     state.ghostDurationMs = 0;
     state.ghostMoveFailMs = 0;
     state.ghostHoldMs = 0;
+    state.spiritReleaseFails = 0;
+    state.deadStuckMs = 0;
 
     // Reborn talents: a build per spec from level 10, brought up to the bot's level at login (for a bot made without
     // talents) and after every level-up. A bot in combat or just revived tries again a little later.
