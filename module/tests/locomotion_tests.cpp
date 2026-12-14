@@ -37,6 +37,7 @@
 #include "stub/Define.h"
 #include "stub/MotionMaster.h"
 #include "stub/ObjectGuid.h"
+#include "BotFocusFire.h"
 #include "BotFollowGuards.h"
 #include "BotManualTakeover.h"
 #include "BotMovementPrimitives.h"
@@ -2691,6 +2692,73 @@ static void TestNoMoveToForDeadOrDistantCompanion()
     CHECK(IsCompanionAnchorAllowed(withGroup, 40.0f, true));
 }
 
+// ---------------------------------------------------------------------------
+// DPS focus fire / follow-only guard (2026-12-14: "the DPS ones run all over
+// the place"). Pure logic in BotFocusFire.h, so these check the decision rules
+// the AI uses rather than the engine call sites around them.
+// ---------------------------------------------------------------------------
+
+static BotFocusFire::Candidate Focus(bool alive, bool sameMap, bool leaderPicked, bool tankPicked, int votes)
+{
+    BotFocusFire::Candidate c;
+    c.alive = alive;
+    c.sameMap = sameMap;
+    c.leaderPicked = leaderPicked;
+    c.tankPicked = tankPicked;
+    c.votes = votes;
+    return c;
+}
+
+// The party leader's target wins, even against a candidate the whole rest of the party piled on.
+static void TestFocusPicksLeadersTarget()
+{
+    std::vector<BotFocusFire::Candidate> candidates;
+    candidates.push_back(Focus(true, true, false, false, 0)); // nothing: unreachable if not for votes
+    candidates.push_back(Focus(true, true, false, true, 3));  // tank + everyone else
+    candidates.push_back(Focus(true, true, true, false, 1));  // leader
+    CHECK(BotFocusFire::PickFocus(candidates) == 2);
+
+    // Dead, other-map and unengaged candidates are never a focus target.
+    std::vector<BotFocusFire::Candidate> excluded;
+    excluded.push_back(Focus(false, true, true, true, 3)); // dead leader target
+    excluded.push_back(Focus(true, false, true, false, 2)); // other map
+    excluded.push_back(Focus(true, true, false, false, 0)); // nobody is fighting it
+    CHECK(BotFocusFire::PickFocus(excluded) == -1);
+
+    // Nothing to focus at all: the bot holds position instead of going to find a fight.
+    CHECK(BotFocusFire::PickFocus({}) == -1);
+
+    // Tank's target is the next best when the leader has none.
+    std::vector<BotFocusFire::Candidate> tankOnly;
+    tankOnly.push_back(Focus(true, true, false, true, 0));
+    tankOnly.push_back(Focus(true, true, false, false, 2));
+    CHECK(BotFocusFire::PickFocus(tankOnly) == 0);
+}
+
+// A focus target is held for the dwell window so a retargeting leader does not drag the party
+// back and forth, but a dead or gone target is dropped immediately.
+static void TestFocusSwitchRespectsDwell()
+{
+    uint32 const dwell = 1500;
+    CHECK(BotFocusFire::MaySwitchFocus(false, false, false, 10000, 0, dwell));      // nothing held yet
+    CHECK(BotFocusFire::MaySwitchFocus(true, true, true, 10000, 9000, dwell));      // same enemy
+    CHECK(BotFocusFire::MaySwitchFocus(true, false, false, 10000, 9900, dwell));    // current died
+    CHECK(!BotFocusFire::MaySwitchFocus(true, true, false, 10300, 9000, dwell));    // inside dwell
+    CHECK(BotFocusFire::MaySwitchFocus(true, true, false, 10500, 9000, dwell));     // dwell elapsed
+    CHECK(BotFocusFire::MaySwitchFocus(true, true, false, 9001, 9000, 0));          // dwell disabled
+    // Timer wrap: a stale timestamp must not lock the bot on a dead enemy either.
+    CHECK(BotFocusFire::MaySwitchFocus(true, false, false, 10, 9000, dwell));
+}
+
+// Out of combat a grouped damage bot that is not the world leader takes no errand of its own.
+static void TestDpsFollowerTakesNoOwnErrand()
+{
+    CHECK(BotFocusFire::MayRoamAlone(false, false, true));   // solo bot: own life as before
+    CHECK(BotFocusFire::MayRoamAlone(true, true, true));     // bot-only party leader
+    CHECK(!BotFocusFire::MayRoamAlone(true, false, true));   // the reported case: grouped follower
+    CHECK(BotFocusFire::MayRoamAlone(true, false, false));   // rollback switch restores it
+}
+
 int main()
 {
     std::printf("Running locomotion & navigation overhaul regression tests (Round 4, 5, 6 & Pre-Live Hardening)...\n");
@@ -2763,6 +2831,11 @@ int main()
     // Companion anchor guard (2026-12-14: never chase a distant or dead companion)
     TestCompanionAnchorGuard();
     TestNoMoveToForDeadOrDistantCompanion();
+
+    // DPS focus fire / follow-only guard (2026-12-14: no more roaming DPS bots)
+    TestFocusPicksLeadersTarget();
+    TestFocusSwitchRespectsDwell();
+    TestDpsFollowerTakesNoOwnErrand();
 
     std::printf("Locomotion tests completed: %d checks, %d failures\n", _checks, _failures);
     return _failures == 0 ? 0 : 1;

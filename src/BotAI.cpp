@@ -101,6 +101,7 @@
 #include "BotDungeonEncounters.h"
 #include "BotFlee.h"
 #include "BotFollowGuards.h"
+#include "BotFocusFire.h"
 #include "BotFormations.h"
 #include "BotMovement.h"
 #include "BotProgression.h"
@@ -302,6 +303,12 @@ struct BotAIState
     // has something to check -- by the time a tick sees GetVictim()==null, the fight is already
     // over and there's no other way to ask "what was I just fighting."
     ObjectGuid lastCombatTargetGuid;
+
+    // Focus fire (see BotFocusFire.h): the group target this bot is on, and when it took it --
+    // used for the minimum dwell before a voluntary switch to another target. Player report:
+    // "the DPS ones run all over the place; they should follow and focus the current target".
+    ObjectGuid focusTargetGuid;
+    uint32 focusTargetSinceMs = 0;
 
     // See TryStartGathering/TryFinishGathering. Set once a gathering cast is actually underway;
     // empty means "not currently gathering anything."
@@ -4435,6 +4442,80 @@ static bool CompanionAllyInReach(Player* bot, Player* ally)
         sConfigMgr->GetOption<bool>("CoaBots.Move.IgnoreAllyAnchors", true));
 }
 
+// CoA focus fire: the enemy the group as a whole is on -- the leader's own target first, then the
+// tank's, then whatever most living members are already fighting. Player report: "the DPS ones run
+// all over the place; they should follow normally and focus the current target". A DPS bot that
+// only ever attacks this one cannot scatter across a pack, and a focus that is dead, on another
+// map or too far from the leader (CompanionFightInReach) does not exist at all, so the bot holds
+// instead of running to it.
+static Unit* FindGroupFocusTarget(Player* bot, Group* group)
+{
+    if (!group)
+        return nullptr;
+
+    Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
+    if (leader == bot)
+        leader = nullptr;
+
+    std::vector<Unit*> units;
+    std::vector<BotFocusFire::Candidate> candidates;
+
+    auto touch = [&](Unit* unit, bool byLeader, bool byTank) -> BotFocusFire::Candidate&
+    {
+        for (std::size_t i = 0; i < units.size(); ++i)
+        {
+            if (units[i] != unit)
+                continue;
+            BotFocusFire::Candidate& existing = candidates[i];
+            existing.leaderPicked = existing.leaderPicked || byLeader;
+            existing.tankPicked = existing.tankPicked || byTank;
+            return existing;
+        }
+        units.push_back(unit);
+        BotFocusFire::Candidate fresh;
+        fresh.alive = unit->IsAlive();
+        fresh.sameMap = unit->GetMapId() == bot->GetMapId();
+        fresh.leaderPicked = byLeader;
+        fresh.tankPicked = byTank;
+        candidates.push_back(fresh);
+        return candidates.back();
+    };
+
+    if (leader && leader->IsInCombat())
+    {
+        Unit* picks[2] = { leader->GetVictim(), leader->GetSelectedUnit() };
+        for (Unit* pick : picks)
+        {
+            if (!pick || !pick->IsAlive() || pick->GetMapId() != bot->GetMapId() || !bot->IsValidAttackTarget(pick))
+                continue;
+            BotFocusFire::Candidate& c = touch(pick, true, false);
+            if (c.votes < 1)
+                c.votes = 1;
+        }
+    }
+
+    for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+    {
+        Player* member = itr->GetSource();
+        if (!member || !member->IsAlive() || member->GetMapId() != bot->GetMapId())
+            continue;
+        Unit* victim = member->GetVictim();
+        if (!victim || !victim->IsAlive() || victim->GetMapId() != bot->GetMapId() || !bot->IsValidAttackTarget(victim))
+            continue;
+        bool const byTank = member != bot && BotAI::GetRole(member->GetGUID()) == BotRole::Tank;
+        ++touch(victim, false, byTank).votes;
+    }
+
+    int const index = BotFocusFire::PickFocus(candidates);
+    if (index < 0)
+        return nullptr;
+
+    Unit* focus = units[std::size_t(index)];
+    if (!CompanionFightInReach(bot, leader, focus))
+        return nullptr;
+    return focus;
+}
+
 // Finds whatever the bot's group is currently fighting -- prefers the designated group leader
 // (usual case, and keeps prior behavior when the leader IS the one fighting), but falls through
 // to ANY other online member already in combat. Confirmed live: DPS/healer bots that only ever
@@ -4921,13 +5002,44 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
         }
     }
 
+    // CoA focus fire (CoaBots.Dps.FocusFire, default on; CoaBots.Dps.FocusDwellMs, default 1500):
+    // a grouped damage bot fights what the group is on, not whichever nearby enemy happens to
+    // score best for it personally. Without this every DPS bot re-picked its own "most
+    // threatening" enemy every few hundred milliseconds and the party spread out across the pack
+    // -- exactly the "the DPS ones run all over the place" report. The dwell stops a retargeting
+    // leader from swinging the whole group between two enemies, while a dead or unreachable target
+    // is always dropped at once. No focus means hold position: never go find a fight.
+    bool const focusFireActive = groupedFollower && combatRole != BotRole::Tank &&
+        combatRole != BotRole::Healer && combatRole != BotRole::Support && !threatOverride &&
+        state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()) &&
+        sConfigMgr->GetOption<bool>("CoaBots.Dps.FocusFire", true);
+    if (focusFireActive)
+    {
+        if (Unit* focus = FindGroupFocusTarget(bot, bot->GetGroup()))
+        {
+            uint32 const dwellMs = sConfigMgr->GetOption<uint32>("CoaBots.Dps.FocusDwellMs", 1500);
+            uint32 const nowMs = getMSTime();
+            bool const haveCurrent = !state.focusTargetGuid.IsEmpty();
+            bool const currentValid = target && target->IsAlive() && bot->IsValidAttackTarget(target);
+            if (BotFocusFire::MaySwitchFocus(haveCurrent, currentValid, focus == target, nowMs,
+                    state.focusTargetSinceMs, dwellMs))
+                target = focus;
+        }
+        if (target && state.focusTargetGuid != target->GetGUID())
+        {
+            state.focusTargetGuid = target->GetGUID();
+            state.focusTargetSinceMs = getMSTime();
+        }
+    }
+
     // General target refinement (item 1/#8, Phase 2): among nearby hostiles, prefer whichever
     // actually matters most right now (attacking the healer, mid-cast, low HP, the tank's/
     // leader's own target) over whatever was simply acquired first, with a stickiness margin so
     // the bot doesn't ping-pong between similarly-threatening enemies every tick -- see
     // TargetEvaluator. Skipped when ThreatEvaluator just picked this tick's target for a Tank:
     // that's a higher-priority, already-scored decision this shouldn't immediately second-guess.
-    if (target && !threatOverride)
+    // A focus-firing DPS bot skips it entirely: the group's target is its target.
+    if (target && !threatOverride && !focusFireActive)
     {
         if (Unit* refined = TargetEvaluator::RefineTarget(bot, target))
         {
@@ -4970,7 +5082,16 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
 
         if (!bot->IsInCombat())
         {
-            if (TryProcessPendingLoot(bot, diff, state))
+            // CoA (CoaBots.Dps.FollowOnly, default on): a grouped damage bot does not move on its
+            // own initiative out of combat -- it follows the leader and waits. No corpse walk
+            // (every bot drifting to a different corpse after a pull is the "they run all over the
+            // place" complaint too) and no open-world errand. Resting in place is unaffected.
+            bool const dpsFollowOnly = sConfigMgr->GetOption<bool>("CoaBots.Dps.FollowOnly", true);
+            bool const groupedDpsFollower = groupedFollower && combatRole != BotRole::Tank &&
+                combatRole != BotRole::Healer && combatRole != BotRole::Support;
+            bool const mayMoveOnOwn = !(groupedDpsFollower && dpsFollowOnly);
+
+            if (mayMoveOnOwn && TryProcessPendingLoot(bot, diff, state))
                 return;
 
             if (TryRestIfNeeded(bot, diff, combatRole, state))
@@ -4998,8 +5119,13 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
             // Bots owned by an active Dynamic Encounter (including members of a temporary encounter
             // group) always route through UpdateSoloWorld so WorldEncounterDirector maintains ownership.
             bool worldPartyLeader = bot->GetGroup() && WorldParties::IsLeader(bot->GetGUID());
-            if ((!bot->GetGroup() || worldPartyLeader || (inEncounter && inEncounterGroup)) && state.manualCommand != BotManualCommand::Stay
-                && !state.InManualTakeover(getMSTime()))
+            // A dynamic encounter keeps routing its own bots through UpdateSoloWorld (the director
+            // needs that call to keep ownership); everything else obeys MayRoamAlone -- a grouped
+            // follower that is not the party's world leader takes no errand of its own.
+            bool const mayRoamAlone = inEncounter ||
+                BotFocusFire::MayRoamAlone(bot->GetGroup() != nullptr, worldPartyLeader, dpsFollowOnly);
+            if ((!bot->GetGroup() || worldPartyLeader || (inEncounter && inEncounterGroup)) && mayRoamAlone &&
+                state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()))
             {
                 if (inEncounter)
                 {
@@ -6586,7 +6712,16 @@ void Update(Player* bot, uint32 diff)
         return;
 
     BotMovement::Update(bot, diff);
-    TryEngageWorldPvpPlayer(bot, diff);
+    // A grouped follower does not start a PvP fight of its own while it is meant to stay with the
+    // leader (CoaBots.Dps.FollowOnly, default on): running 40 yards off to a flagged player it
+    // spotted is the same "wanders off on its own" complaint as the doorways. It still retaliates
+    // when something attacks it or the group.
+    {
+        bool const dpsFollowOnly = sConfigMgr->GetOption<bool>("CoaBots.Dps.FollowOnly", true);
+        bool const groupedFollowerNow = bot->GetGroup() && !WorldParties::IsLeader(bot->GetGUID());
+        if (!(groupedFollowerNow && dpsFollowOnly))
+            TryEngageWorldPvpPlayer(bot, diff);
+    }
 
     // "In combat" with nobody: a dungeon creature that cannot be attacked (Utgarde Pinnacle's Flame Breath Triggers, flagged not attackable, hostile
     // and aggressive) keeps the whole party in combat for as long as it is near, and a tank in combat never goes on with the run. When nobody of the

@@ -526,6 +526,38 @@ CoaBots.Economy.PriceSpreadMaxPercent = 10
 CoaBots.Move.IgnoreAllyAnchors = 1
 CoaBots.Follow.MaxLeadDistance = 40
 
+#
+#    A grouped damage bot does not go looking for things to do. It follows the leader out of
+#    combat and, once a fight starts, piles onto the one enemy the group is on -- the leader's
+#    own target first, then the tank's, then whatever most of the party is already fighting. It
+#    never picks its own "best" enemy out of the pack (that is what used to leave four DPS bots
+#    fighting four different mobs), never walks to a corpse on its own, and never starts a PvP
+#    fight with a flagged player it happens to spot. Retaliation and healing are unaffected, and
+#    the tank and healer keep their own positioning rules.
+#
+#    CoaBots.Dps.FollowOnly
+#        Description: 1 = out of combat a grouped party member (not the tank, not the healer, not
+#                     the leader of a bot-only party) only follows the leader: no own errands, no
+#                     corpse walk, no self-started PvP. 0 = previous behaviour.
+#        Default:     1
+#
+#    CoaBots.Dps.FocusFire
+#        Description: 1 = a grouped damage bot attacks the group focus target instead of the best
+#                     nearby target it scores for itself. 0 = each bot keeps choosing its own
+#                     target (previous behaviour; the party spreads across the pack).
+#        Default:     1
+#
+#    CoaBots.Dps.FocusDwellMs
+#        Description: Minimum time a focus target is held before the bot may switch to another one
+#                     the group moved to. A dead, gone or unreachable target is still dropped at
+#                     once. 0 = switch as soon as the group's target changes.
+#        Default:     1500
+#
+
+CoaBots.Dps.FollowOnly = 1
+CoaBots.Dps.FocusFire = 1
+CoaBots.Dps.FocusDwellMs = 1500
+
 ###################################################################################################
 # COMBAT INTELLIGENCE
 ###################################################################################################
