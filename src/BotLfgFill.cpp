@@ -144,6 +144,9 @@ bool JoinBotToLfg(Player* bot, uint8 roleBit, lfg::LfgDungeonSet dungeons, uint6
 
     LOG_INFO("module.coa-playerbots.lfgfill", "BotLfgFill: bot '{}' (role {}) joined the LFG queue (op {}).",
         bot->GetName(), roleBit, opId);
+    // Tagged at the moment the fill really queued it, so the pool can recycle it as soon as the run
+    // ends (BotMgr::IsLfgFillGroupOver) instead of holding it for the party-leave delay.
+    sBotMgr->MarkBotPoolSource(bot, BotMgr::BotPoolSource::Fill);
     queuedBots.push_back(bot->GetGUID().GetCounter());
 
     if (opId > 0)
@@ -506,6 +509,20 @@ void ProcessGroupRoleChecks()
     {
         if (!bot->GetGroup())
             continue;
+
+        // A dungeon-finder run is over once its group is finished (or, for a run whose last boss
+        // never fired FinishDungeon, once no real player is left in it), but the core keeps that
+        // group and its companions in place: the membership is only dropped when somebody leaves
+        // it, and a companion has no client to press "leave party". Queue that real leave here;
+        // BotMgr's drain removes it from the group (LFGScripts teleports it out of the instance)
+        // and recycles a fill companion immediately.
+        if (sBotMgr->PoolRecyclingEnabled() && sBotMgr->IsLfgFillGroupOver(bot->GetGroup()))
+        {
+            LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+                "BotLfgFill: bot '{}' is left in a finished dungeon-finder group; handing it back to the pool.", bot->GetName());
+            sBotMgr->QueueBotGroupLeave(bot->GetGUID());
+            continue;
+        }
 
         if (bot->IsBeingTeleportedNear() || bot->IsBeingTeleportedFar())
             sBotMgr->QueueTeleportAck(bot->GetSession());

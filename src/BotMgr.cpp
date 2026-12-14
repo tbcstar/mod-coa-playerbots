@@ -985,6 +985,10 @@ void BotMgr::DoAcceptInvite(WorldSession* session)
         return;
     }
 
+    // The companion joined a real player's party: from here on it is only recycled after the
+    // party-leave delay, not the moment the party ends.
+    MarkBotPoolSource(bot, BotPoolSource::Player);
+
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' is now in a group, leader guid {}.", bot->GetName(), group->GetLeaderGUID().ToString());
 
     if (Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
@@ -1152,6 +1156,13 @@ void BotMgr::QueueTeleportAck(WorldSession* session)
 
 void BotMgr::QueueBotGroupLeave(ObjectGuid botGuid)
 {
+    if (!botGuid)
+        return;
+    // A dungeon-finder sweep can ask for the same companion on every tick until its removal has
+    // actually gone through (the LFG group script may refuse while it is still mid-teleport), so a
+    // guid already queued must not be queued twice.
+    if (std::find(_pendingGroupLeaves.begin(), _pendingGroupLeaves.end(), botGuid) != _pendingGroupLeaves.end())
+        return;
     _pendingGroupLeaves.push_back(botGuid);
 }
 
@@ -1190,6 +1201,157 @@ void BotMgr::ReleaseStaleBotOnlyParty(Player* bot)
     ReleaseBotToPool(bot, "stale bot-only party");
 }
 
+// ---------------------------------------------------------------------------------------------
+// Companion recycling pool -- see the block comment in BotMgr.h for the two cases and why they
+// are handled at different times.
+// ---------------------------------------------------------------------------------------------
+
+bool BotMgr::PoolRecyclingEnabled()
+{
+    // Same key ReleaseBotToPool checks: 0 stops both the release itself and every clock above it.
+    return sConfigMgr->GetOption<bool>("CoaBots.Pool.ReleaseOnPartyEnd", true);
+}
+
+void BotMgr::MarkBotPoolSource(Player* bot, BotPoolSource source)
+{
+    if (!bot || !IsBotPlayer(bot) || source == BotPoolSource::None)
+        return;
+
+    ObjectGuid::LowType const lowGuid = bot->GetGUID().GetCounter();
+    BotPoolSource& current = _poolSource[lowGuid];
+    if (current == BotPoolSource::Fill && source == BotPoolSource::Player)
+        return; // a queue filler stays one: it leaves with the run it was raised for
+
+    current = source;
+
+    // A companion that is back in a group must not be recycled by a clock from its last party.
+    ForgetPoolClock(bot->GetGUID());
+}
+
+BotMgr::BotPoolSource BotMgr::GetBotPoolSource(Player* bot) const
+{
+    if (!bot)
+        return BotPoolSource::None;
+
+    auto itr = _poolSource.find(bot->GetGUID().GetCounter());
+    return itr == _poolSource.end() ? BotPoolSource::None : itr->second;
+}
+
+void BotMgr::NoteBotLeftGroup(ObjectGuid botGuid)
+{
+    if (!botGuid || !PoolRecyclingEnabled())
+        return;
+    if (std::find(_pendingPoolChecks.begin(), _pendingPoolChecks.end(), botGuid) != _pendingPoolChecks.end())
+        return;
+    _pendingPoolChecks.push_back(botGuid);
+}
+
+void BotMgr::NotifyBotLeftBattleground(Player* bot)
+{
+    if (!bot || !IsBotPlayer(bot) || !PoolRecyclingEnabled())
+        return;
+
+    // Still grouped with a real player: it leaves with that player through the normal party path
+    // (and gets the party-leave delay there), not through the battleground's own removal hook.
+    if (bot->GetGroup())
+        return;
+
+    if (GetBotPoolSource(bot) == BotPoolSource::Fill)
+        ReleaseBotToPool(bot, "battleground over");
+    else
+        NoteBotLeftGroup(bot->GetGUID());
+}
+
+bool BotMgr::IsLfgFillGroupOver(Group* group) const
+{
+    if (!group || !group->isLFGGroup())
+        return false;
+
+    lfg::LfgState state = sLFGMgr->GetState(group->GetGUID());
+    if (state == lfg::LFG_STATE_FINISHED_DUNGEON)
+        return true; // the run is complete; the group itself is only waiting to be dissolved
+
+    // Fallback for a run whose last boss never fired FinishDungeon: once no real player is left in
+    // the group, nothing drives it any more and its companions may leave.
+    return state == lfg::LFG_STATE_DUNGEON && !HasRealPlayerMember(group);
+}
+
+void BotMgr::ForgetPoolClock(ObjectGuid botGuid)
+{
+    _grouplessSince.erase(botGuid.GetCounter());
+    _pendingPoolChecks.erase(std::remove(_pendingPoolChecks.begin(), _pendingPoolChecks.end(), botGuid), _pendingPoolChecks.end());
+}
+
+void BotMgr::StripPoolEntry(ObjectGuid::LowType charLowGuid)
+{
+    _poolSource.erase(charLowGuid);
+    ForgetPoolClock(ObjectGuid::Create<HighGuid::Player>(charLowGuid));
+}
+
+void BotMgr::UpdatePoolRecycling(uint32 diff)
+{
+    if (!PoolRecyclingEnabled())
+    {
+        _pendingPoolChecks.clear();
+        _grouplessSince.clear();
+        return;
+    }
+
+    // Re-read the delay about once a minute: the config manager warns on every lookup of a key an
+    // older config file lacks, and the value may be tuned without a restart.
+    _poolDelayTimer += diff;
+    if (!_poolDelayMs || _poolDelayTimer >= 60000)
+    {
+        _poolDelayMs = sConfigMgr->GetOption<uint32>("CoaBots.Pool.PartyLeaveDelaySeconds", 600) * 1000;
+        _poolDelayTimer = 0;
+    }
+
+    // Turn the leave hints into a clock, but only once the group pointer is really clear:
+    // OnRemoveMember and OnDisband fire before Group::RemoveMember has cleared it.
+    if (!_pendingPoolChecks.empty())
+    {
+        std::vector<ObjectGuid> checks;
+        checks.swap(_pendingPoolChecks);
+        for (ObjectGuid botGuid : checks)
+        {
+            Player* bot = FindBotPlayer(botGuid.GetCounter());
+            if (!bot || bot->GetGroup() || GetBotPoolSource(bot) != BotPoolSource::Player)
+                continue;
+
+            ObjectGuid::LowType const lowGuid = botGuid.GetCounter();
+            if (_grouplessSince.count(lowGuid))
+                continue;
+
+            _grouplessSince[lowGuid] = time(nullptr);
+            LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+                "BotMgr: bot '{}' ended a player's party; it returns to the pool in {} s unless re-invited.",
+                bot->GetName(), _poolDelayMs / 1000);
+        }
+    }
+
+    if (_grouplessSince.empty())
+        return;
+
+    time_t const now = time(nullptr);
+    for (auto itr = _grouplessSince.begin(); itr != _grouplessSince.end(); )
+    {
+        Player* bot = FindBotPlayer(itr->first);
+        if (!bot || bot->GetGroup() || GetBotPoolSource(bot) != BotPoolSource::Player)
+        {
+            itr = _grouplessSince.erase(itr); // gone, or a player took it back
+            continue;
+        }
+        if (now - itr->second < time_t(_poolDelayMs / 1000))
+        {
+            ++itr;
+            continue;
+        }
+
+        itr = _grouplessSince.erase(itr);
+        ReleaseBotToPool(bot, "party-leave delay elapsed");
+    }
+}
+
 void BotMgr::ReleaseBotToPool(Player* bot, char const* reason)
 {
     if (!bot || !bot->IsInWorld())
@@ -1207,9 +1369,11 @@ void BotMgr::ReleaseBotToPool(Player* bot, char const* reason)
 
     // An LFG group owns its own teleport and reshuffles its members while a dungeon is formed or
     // left. Releasing a companion underneath it desynchronised the group (live: a party of one
-    // player plus companions froze the client on "join party"/Manastorm).
+    // player plus companions froze the client on "join party"/Manastorm). A finished run is not
+    // that case: that group only waits to be dissolved, and its companions are exactly what this
+    // function hands back (the caller removes them from the group first).
     if (Group* lfgGroup = bot->GetGroup())
-        if (lfgGroup->isLFGGroup())
+        if (lfgGroup->isLFGGroup() && sLFGMgr->GetState(lfgGroup->GetGUID()) != lfg::LFG_STATE_FINISHED_DUNGEON)
             return;
 
     ObjectGuid const guid = bot->GetGUID();
@@ -2594,7 +2758,6 @@ void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetNa
     packet << uint32(0);
     session->HandleGroupInviteOpcode(packet);
 
-
     if (handler)
         handler->PSendSysMessage("BotMgr: '{}' invited '{}' -- check .botcmd acceptinvite on the target if it's another bot.", bot->GetName(), targetName);
 }
@@ -2655,6 +2818,8 @@ void BotMgr::DespawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     _botSessions.erase(itr);
     _botSessionByLowGuid.erase(charLowGuid);
     _botOnlineSince.erase(charLowGuid);
+    // A despawned companion must not keep a pool tag or a party-leave clock behind.
+    StripPoolEntry(charLowGuid);
     _resurrectSpellCache.Erase(botGuid.GetRawValue());
     _aiWaitMs.erase(botGuid);
     CoaBotScheduling::Forget(botGuid);
@@ -3854,6 +4019,9 @@ void BotMgr::RestoreGroupBotsOnLogin(Player* player)
 
         LOG_INFO("module.coa-playerbots", "BotMgr: auto-respawning bot '{}' to restore '{}''s pre-restart group.",
             slot.name, player->GetName());
+        // Re-spawning a companion into the group it belongs to means its party never ended; a clock
+        // left over from before the restart must not recycle it again.
+        ForgetPoolClock(slot.guid);
         SpawnBot(slot.guid.GetCounter(), nullptr);
     }
 }
@@ -4305,12 +4473,15 @@ void BotMgr::Update(uint32 diff)
             _pendingTeleportAck.push_back(session);
     }
 
-    // See QueueBotGroupLeave and the GroupScript hook -- a real player leaving/being removed from
-    // a group with no other real player left in it, or a group disbanding, means the remaining
-    // bots have no one left to command. Each one goes through the real "leave party" call a
-    // client's own button triggers (Player::RemoveFromGroup) and then back to the available pool:
-    // its encounter/party/reservation state is released, and one left inside an instance is
-    // teleported out, so the next party that asks for a companion gets a bot in the world.
+    // See QueueBotGroupLeave, the GroupScript hook and the LFG sweep in BotLfgFill -- a real player
+    // leaving/being removed from a group with no other real player left in it, a group disbanding,
+    // or a dungeon-finder run that is over means the remaining companions have no one left to
+    // command. Each one goes through the real "leave party" call a client's own button triggers
+    // (Player::RemoveFromGroup): for an LFG group its own GroupScript does the rest -- leaves LFG,
+    // drops the membership and teleports a companion still inside the instance to its entry point
+    // -- so no explicit LFG call belongs here. Where the companion goes next depends on where it
+    // came from: a fill companion is done with its instance, a player's companion waits out the
+    // party-leave delay in the open world before it is recycled.
     if (!_pendingGroupLeaves.empty())
     {
         std::vector<ObjectGuid> due;
@@ -4318,18 +4489,30 @@ void BotMgr::Update(uint32 diff)
         for (ObjectGuid botGuid : due)
         {
             Player* bot = FindBotPlayer(botGuid.GetCounter());
-            if (bot && !CoaTraining::Owns(bot->GetGUID()))
-            {
-                if (bot->GetGroup())
-                {
-                    LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' leaving its group -- no real player left in it.", bot->GetName());
-                    bot->RemoveFromGroup(GROUP_REMOVEMETHOD_LEAVE);
-                }
+            if (!bot || CoaTraining::Owns(bot->GetGUID()))
+                continue;
 
-                ReleaseBotToPool(bot, "party ended");
+            if (Group* group = bot->GetGroup())
+            {
+                if (group->isLFGGroup())
+                    LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+                        "BotMgr: bot '{}' leaving its dungeon-finder group -- the run is over.", bot->GetName());
+                else
+                    LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+                        "BotMgr: bot '{}' leaving its group -- no real player left in it.", bot->GetName());
+                bot->RemoveFromGroup(GROUP_REMOVEMETHOD_LEAVE);
             }
+
+            if (GetBotPoolSource(bot) == BotPoolSource::Fill)
+                ReleaseBotToPool(bot, "instance or battle over");
+            else
+                NoteBotLeftGroup(botGuid);
         }
     }
+
+    // Companions that really became groupless a moment ago get their party-leave clock started
+    // here, and the ones whose clock ran out go back to the pool.
+    UpdatePoolRecycling(diff);
 
     // Auto-accept: checked every tick, not throttled. A bot with a real Player
     // and a pending group or guild invite accepts it immediately, same as a human would.
@@ -4791,6 +4974,12 @@ public:
 
         BotAI::GroupDirector::ForgetGroup(group->GetGUID());
 
+        // A battleground/battlefield raid is the battle's own bookkeeping, not a player's party:
+        // its companions are recycled by the pool script in BotBattlegroundFill.cpp when the
+        // battle removes them, so recycling them from here would fight the engine's leave path.
+        if (group->isBGGroup() || group->isBFGroup())
+            return;
+
         // A disbanded party leaves its bots with nothing to do: hand each one back to the available
         // pool, so the next group that asks for a companion gets a bot standing in the world again.
         for (Group::MemberSlot const& slot : group->GetMemberSlots())
@@ -4812,6 +5001,10 @@ public:
         // dungeon); its members are removed and re-added by LFG itself. Releasing the companions
         // during that window is what turned one queue into a release/teleport/group-update loop.
         if (group->isLFGGroup() || sLFGMgr->GetState(group->GetGUID()) != lfg::LFG_STATE_NONE)
+            return;
+        // Same reasoning for battleground/battlefield raids: the battle tears them down itself, and
+        // BotBattlegroundFill's pool script (not a player's leave) is what frees their companions.
+        if (group->isBGGroup() || group->isBFGroup())
             return;
         if (BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(guid)))
             return; // a bot leaving on its own isn't a reason for the rest to bail too

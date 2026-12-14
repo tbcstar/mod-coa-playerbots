@@ -502,6 +502,59 @@ public:
 
     void ReleaseBotToPool(Player* bot, char const* reason);
 
+    // ---------------------------------------------------------------------------------------------
+    // Companion recycling pool.
+    //
+    // A companion loses its party for two very different reasons, and both must end the same way
+    // (the companion is available to the next player) but not at the same moment:
+    //   * it filled a dungeon queue or a battleground slot and the run/battle is over -- there is
+    //     nothing left for it to do, so it goes straight back to the pool;
+    //   * a real player invited it into their own party and that party just ended -- the player (or
+    //     another one) may well re-invite it, so it stays in the world for
+    //     CoaBots.Pool.PartyLeaveDelaySeconds and is released only after that.
+    // Without this, every end-of-party event released the companion instantly, and a companion left
+    // in a finished dungeon-finder group stayed grouped forever: nothing on its side presses
+    // "leave party", so it was invisible to every invitation pool afterwards.
+    // ---------------------------------------------------------------------------------------------
+    enum class BotPoolSource : uint8
+    {
+        None = 0,
+        Player = 1, // invited by a real player: party-leave delay before recycling
+        Fill = 2   // raised/queued by the dungeon or battleground fill: recycled when the run ends
+    };
+
+    // Attachment point: called when a companion is invited into a group (Player) or queued by a
+    // fill (Fill). A fill tag is never overwritten by a later invite -- a queue filler that a
+    // player happened to invite still has to leave with the run it was raised for.
+    void MarkBotPoolSource(Player* bot, BotPoolSource source);
+    BotPoolSource GetBotPoolSource(Player* bot) const;
+
+    // A companion lost its group. Only a hint: these hooks fire from inside Group::RemoveMember,
+    // where the group pointer can still be set, so the clock itself starts on the next Update tick
+    // once GetGroup() is really nullptr.
+    void NoteBotLeftGroup(ObjectGuid botGuid);
+
+    // A companion was taken out of a battleground (the battle ended, the battle's own idle removal
+    // dropped it, or it left): fill companions are recycled at once, player companions start the
+    // party-leave clock unless they are still grouped with a real player.
+    void NotifyBotLeftBattleground(Player* bot);
+
+    // True when a dungeon-finder group holds nothing the companions still wait for: the run reached
+    // its end (LFG_STATE_FINISHED_DUNGEON), or the group is still marked DUNGEON but no real player
+    // is in it any more (the last boss never fired FinishDungeon, or the player already left).
+    bool IsLfgFillGroupOver(Group* group) const;
+
+    // Kill-switch shared with ReleaseBotToPool (CoaBots.Pool.ReleaseOnPartyEnd): 0 turns every
+    // recycling decision of this file off without touching group handling itself.
+    bool PoolRecyclingEnabled();
+
+    // Drops a companion's party-leave clock (reconnection into its group, despawn).
+    void ForgetPoolClock(ObjectGuid botGuid);
+
+    // Per-tick recycling: turns the leave hints into a groupless clock, then returns player-source
+    // companions to the pool once CoaBots.Pool.PartyLeaveDelaySeconds has passed.
+    void UpdatePoolRecycling(uint32 diff);
+
 private:
     BotMgr() = default;
 
@@ -595,6 +648,14 @@ private:
     std::unordered_map<ObjectGuid::LowType, std::vector<std::function<void(Player*)>>> _pendingBotLogins;
     std::vector<WorldSession*> _pendingTeleportAck;
     std::vector<ObjectGuid> _pendingGroupLeaves;
+    // Companion recycling: where each online companion came from, when it really became groupless,
+    // and the leave hints waiting for the next tick to confirm its group is gone.
+    std::unordered_map<ObjectGuid::LowType, BotPoolSource> _poolSource;
+    std::unordered_map<ObjectGuid::LowType, time_t> _grouplessSince;
+    std::vector<ObjectGuid> _pendingPoolChecks;
+    uint32 _poolDelayMs = 0;
+    uint32 _poolDelayTimer = 0;
+    void StripPoolEntry(ObjectGuid::LowType charLowGuid);
     std::vector<ObjectGuid::LowType> _pendingAutoLoginQueue;
     // Set by StartupAutoLogin when it seeded a fresh population; cleared once the spawn queues
     // are empty so Update can then start draining _pendingAutoLoginQueue.

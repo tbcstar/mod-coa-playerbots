@@ -33,6 +33,7 @@
  */
 
 #include "engine/BotDebugLog.h"
+#include "AllBattlegroundScript.h"
 #include "BotBattlegroundFill.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
@@ -231,6 +232,9 @@ bool JoinBotToQueue(Player* bot, BattlegroundTypeId bgTypeId, BattlegroundQueueT
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotBGFill: bot '{}' (team {}) queued for bg type {}.",
         bot->GetName(), uint32(bot->GetTeamId()), uint32(bgTypeId));
 
+    // Tagged when the fill really queued it, so the pool script recycles it as soon as the battle is
+    // over instead of leaving it to the party-leave delay.
+    sBotMgr->MarkBotPoolSource(bot, BotMgr::BotPoolSource::Fill);
     queuedBots.push_back({ bot->GetGUID().GetCounter(), bgTypeId, bgQueueTypeId, bracketEntry->GetBracketId() });
     return true;
 }
@@ -488,12 +492,32 @@ public:
         NudgeStalledQueues(diff);
     }
 };
+
+// A companion the fill put into a battleground has no client: when the battle is over (or the
+// battle itself drops it -- idle/afk removal, disconnect), nothing on the bot's side presses
+// "leave battleground". Every such route ends in Battleground::RemovePlayerAtLeave, so that is
+// where the pool gets the companion back: BotMgr recycles a fill companion at once and gives a
+// companion a real player brought along the normal party-leave delay.
+class coa_bot_bg_pool_script : public AllBattlegroundScript
+{
+public:
+    coa_bot_bg_pool_script() : AllBattlegroundScript("coa_bot_bg_pool_script", { ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_REMOVE_PLAYER_AT_LEAVE }) { }
+
+    void OnBattlegroundRemovePlayerAtLeave(Battleground* /*bg*/, Player* player) override
+    {
+        if (!player)
+            return;
+
+        sBotMgr->NotifyBotLeftBattleground(player);
+    }
+};
 }
 
 void AddSC_coa_bot_bg_fill_script()
 {
     new coa_bg_fill_playerscript();
     new coa_bg_fill_worldscript();
+    new coa_bot_bg_pool_script();
 }
 
 namespace BotBGFill
