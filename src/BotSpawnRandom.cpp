@@ -30,6 +30,7 @@
 #include "BotGear.h"
 #include "BotGearPolicy.h"
 #include "BotPerformance.h"
+#include "SpawnRoleFloor.h"
 #include "AccountMgr.h"
 #include "BotAI.h"
 #include "BotMgr.h"
@@ -1258,6 +1259,10 @@ uint32 RandomSpawnIntervalMs() { return sConfigMgr->GetOption<uint32>("CoaBots.R
 
 uint32 g_pendingRandomBotCount = 0;
 uint32 g_pendingRandomBotRequested = 0;
+
+// Running role count of the run being created right now (see SpawnRoleFloor.h). RollSpecForClass
+// reads and updates it, SpawnRandomBots starts it and ProcessPendingRandomBotSpawns reports it.
+BotSpawnRoleFloor::Counters g_spawnRun;
 uint32 g_pendingRandomBotCreated = 0;
 uint32 g_pendingRandomBotThrottleMs = 0;
 
@@ -1389,6 +1394,11 @@ void SpawnRandomBots(uint32 requestedCount, ChatHandler* handler)
                 count, RandomSpawnBatchSize(), RandomSpawnIntervalMs());
     }
 
+    // A fresh run starts its own counters; adding to an unfinished queue keeps them.
+    if (!g_pendingRandomBotCount)
+        g_spawnRun = BotSpawnRoleFloor::Counters{};
+    g_spawnRun.total += count;
+
     g_pendingRandomBotCount += count;
     g_pendingRandomBotRequested += count;
 }
@@ -1481,8 +1491,10 @@ void ProcessPendingRandomBotSpawns(uint32 diff)
 
     if (!g_pendingRandomBotCount)
     {
-        LOG_INFO("module.coa-playerbots", "BotMgr: gradual spawn finished -- created {} of {} requested random bots.",
-            g_pendingRandomBotCreated, g_pendingRandomBotRequested);
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr: gradual spawn finished -- created {} of {} requested random bots ({} tanks, {} healers).",
+            g_pendingRandomBotCreated, g_pendingRandomBotRequested, g_spawnRun.tanks, g_spawnRun.healers);
+        g_spawnRun = BotSpawnRoleFloor::Counters{};
         g_pendingRandomBotCreated = 0;
         g_pendingRandomBotRequested = 0;
     }
@@ -1499,14 +1511,38 @@ uint32 RollSpecForClass(uint8 classId)
 {
     float tankPct = sConfigMgr->GetOption<float>("CoaBots.SpecBalance.TankTargetPct", 20.0f);
     float healerPct = sConfigMgr->GetOption<float>("CoaBots.SpecBalance.HealerTargetPct", 20.0f);
+    uint32 const minTanks = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinTankCount", 10);
+    uint32 const minHealers = sConfigMgr->GetOption<uint32>("CoaBots.SpecBalance.MinHealerCount", 10);
+
+    // Inside a random run the floors win until they are met, so the finished run really contains the
+    // configured tank/healer minimum; outside a run this stays the historical percentage roll.
     float roll = float(RandomInt(1, 100));
-    BotRole wanted = roll <= tankPct ? BotRole::Tank : roll <= tankPct + healerPct ? BotRole::Healer : BotRole::Dps;
+    BotSpawnRoleFloor::Role const rolled = roll <= tankPct ? BotSpawnRoleFloor::Role::Tank
+        : roll <= tankPct + healerPct ? BotSpawnRoleFloor::Role::Healer
+        : BotSpawnRoleFloor::Role::Dps;
+    BotSpawnRoleFloor::Targets const targets = BotSpawnRoleFloor::ComputeTargets(
+        g_spawnRun.total, tankPct, healerPct, minTanks, minHealers);
+    BotSpawnRoleFloor::Role const picked = BotSpawnRoleFloor::PickRole(g_spawnRun, targets, rolled);
+
+    BotRole wanted = picked == BotSpawnRoleFloor::Role::Tank ? BotRole::Tank
+        : picked == BotSpawnRoleFloor::Role::Healer ? BotRole::Healer
+        : BotRole::Dps;
 
     for (BotRole role : { wanted, BotRole::Dps, BotRole::Tank, BotRole::Healer })
     {
         std::vector<uint32> specs = BotAI::GetSpecsForRole(classId, role);
         if (!specs.empty())
-            return specs[RandomInt(0, uint32(specs.size()) - 1)];
+        {
+            uint32 const spec = specs[RandomInt(0, uint32(specs.size()) - 1)];
+            // Count what the spec actually is: the lookup above falls back to another role when the
+            // class has no build for the wanted one.
+            BotRole const actual = BotAI::GetRoleForClassSpec(classId, spec);
+            BotSpawnRoleFloor::NotePicked(g_spawnRun,
+                actual == BotRole::Tank ? BotSpawnRoleFloor::Role::Tank
+                : actual == BotRole::Healer ? BotSpawnRoleFloor::Role::Healer
+                : BotSpawnRoleFloor::Role::Dps);
+            return spec;
+        }
     }
     return 0;
 }
