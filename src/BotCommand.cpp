@@ -1155,6 +1155,8 @@ public:
 
         // Synchronous writes from here on: the reconciliation below reports counts read back from the
         // database right after the writes, so "written 350, table 350" is the state a login sees.
+        // The backup holds plan rows only: both cleanups run before it is filled, so a row this run
+        // removes lives in the execution log alone and cannot be restored from coa_bot_role_backup.
         CharacterDatabase.DirectExecute(
             "CREATE TABLE IF NOT EXISTS coa_bot_role_backup (guid INT UNSIGNED NOT NULL, role VARCHAR(8) NOT NULL, "
             "spec INT UNSIGNED NOT NULL DEFAULT 0, backed_up_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (guid))");
@@ -1195,6 +1197,8 @@ public:
             std::vector<uint32> batchGuids;
             for (size_t i = start; i < end; ++i)
                 batchGuids.push_back(plan.rows[i].guid);
+            // Snapshot taken after both cleanups, so it records the roster the plan rewrites, never
+            // the rows the reconciliation dropped.
             CharacterDatabase.DirectExecute(
                 "INSERT IGNORE INTO coa_bot_role_backup (guid, role, spec) SELECT guid, role, spec FROM coa_bot_role WHERE guid IN ({})",
                 joinGuids(batchGuids));

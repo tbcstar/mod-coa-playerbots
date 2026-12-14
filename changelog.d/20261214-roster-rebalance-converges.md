@@ -11,4 +11,6 @@ been excluded since (`CoaBots.ExcludedBotClasses`) kept the rows an older build 
 command now deletes every row outside the plan in the same synchronous pass and forgets those guids
 in the role cache, so a second real run changes nothing at all. It also reports the plan and the
 resulting table side by side and logs `NOT CONVERGED` when the two disagree; an empty plan is
-refused instead of wiping the table.
+refused instead of wiping the table. The `coa_bot_role_backup` snapshot it takes holds the plan rows
+it is about to rewrite, not the rows the run removed, so a deleted row is recoverable from the server
+log alone.
