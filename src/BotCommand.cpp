@@ -121,6 +121,7 @@ public:
             { "formation",    HandleBotFormationCommand,    rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "geartrainer",  HandleBotGearTrainerCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "freshen",      HandleBotFreshenCommand,      rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+            { "revive",       HandleBotReviveCommand,       rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "professiontrainer", HandleBotProfessionTrainerCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "economy",      HandleBotEconomyCommand,      rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "movement",     HandleBotMovementCommand,     rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
@@ -499,6 +500,35 @@ public:
     // every currently online bot (omitted) with a modest ilvl-200 baseline -- see
     // BotMgr::GearUpBot for why (freshly spawnrandom'd bots start with almost no gear and
     // fail dungeon average-item-level gates like Halls of Stone heroic's 180).
+
+    // Lets a dead bot give up its corpse even though it is grouped with a real player: the party
+    // hold (CoaBots.Death.ReleaseTimeoutSec) otherwise keeps it lying there until somebody resurrects it.
+    static bool HandleBotReviveCommand(ChatHandler* handler, Optional<ObjectGuid::LowType> charLowGuid)
+    {
+        if (!charLowGuid)
+        {
+            handler->SendSysMessage("Bot revive: usage -- .botcmd revive <charLowGuid>.");
+            return true;
+        }
+
+        Player* bot = sBotMgr->FindBotPlayer(*charLowGuid);
+        if (!bot)
+        {
+            handler->PSendSysMessage("BotMgr: no online bot with guid {}.", *charLowGuid);
+            return true;
+        }
+
+        if (bot->IsAlive())
+        {
+            handler->SendSysMessage("Bot revive: this bot is alive.");
+            return true;
+        }
+
+        BotAI::RequestExplicitCorpseRelease(bot->GetGUID());
+        handler->PSendSysMessage("Bot revive: '{}' will release its spirit on the next tick.", bot->GetName());
+        return true;
+    }
+
     static bool HandleBotGearTrainerCommand(ChatHandler* handler, Optional<ObjectGuid::LowType> charLowGuid)
     {
         if (charLowGuid)

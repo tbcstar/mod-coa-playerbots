@@ -68,6 +68,11 @@ namespace BotAI
     // UpdateDeathHandling for the full behavior.
     void Update(Player* bot, uint32 diff);
 
+    // The corpse-hold policy keeps a bot grouped with a real player lying dead until somebody rezzes
+    // it (see DeathReleasePolicy.h). An operator command marks it for release instead of waiting.
+    void RequestExplicitCorpseRelease(ObjectGuid botGuid);
+    bool ConsumeExplicitCorpseRelease(ObjectGuid botGuid);
+
     // Loads the static loot classification bot gathering needs (which gameobject loot templates are
     // quest-only). Called once from the module's OnStartup, after the world's loot store is loaded.
     void LoadGatherLootData();

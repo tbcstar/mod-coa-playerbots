@@ -109,6 +109,7 @@
 #include "BotWorldBehavior.h"
 #include "BotZoneProgression.h"
 #include "BotSpawnRandom.h"
+#include "DeathReleasePolicy.h"
 #include "WorldBrain.h"
 #include "WorldParties.h"
 #include "encounters/WorldEncounterDirector.h"
@@ -148,6 +149,25 @@
 #include <unordered_set>
 
 using namespace CoaDungeon;  // the scripted dungeon code, kept apart from mod-dungeon-clear
+
+namespace
+{
+    // Bots an operator asked to release even though they are grouped (".botcmd revive <guid>").
+    std::unordered_set<ObjectGuid> s_explicitCorpseReleases;
+}
+
+namespace BotAI
+{
+    void RequestExplicitCorpseRelease(ObjectGuid botGuid)
+    {
+        s_explicitCorpseReleases.insert(botGuid);
+    }
+
+    bool ConsumeExplicitCorpseRelease(ObjectGuid botGuid)
+    {
+        return s_explicitCorpseReleases.erase(botGuid) != 0;
+    }
+}
 
 namespace
 {
@@ -233,6 +253,10 @@ struct BotAIState
     // Death handling (see UpdateDeathHandling): true once this death has already started its
     // grace-period wait for an incoming resurrect, so the wait isn't restarted every tick.
     bool awaitingRezGrace = false;
+
+    // How long the bot has been lying dead while it waits for its party to resurrect it. Reset the
+    // moment it is alive again; the safety timeout in CoaBots.Death.ReleaseTimeoutSec measures this.
+    uint32 deathHoldMs = 0;
     uint32 deathReleaseGraceMs = 0;
 
     // Spirit-release watchdog (see UpdateDeathHandling / ForceStuckSpiritRelease): how many
@@ -5887,6 +5911,56 @@ bool CorpseIsCamped(Player* bot, Corpse const* corpse, float range, bool* any = 
     return false;
 }
 
+
+namespace
+{
+    // A grouped bot is expected to lie there for a party resurrection instead of releasing. See
+    // DeathReleasePolicy.h for the exact rule; this only feeds it the live state.
+    uint32 CorpseHoldTimeoutSec()
+    {
+        return sConfigMgr->GetOption<uint32>("CoaBots.Death.ReleaseTimeoutSec", 300);
+    }
+
+    bool HasRealPartyMember(Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference const* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* member = itr->GetSource();
+            if (member && member != bot && !sBotMgr->IsBotPlayer(member))
+                return true;
+        }
+        return false;
+    }
+
+    bool PartyAllDead(Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return true;
+        for (GroupReference const* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+        {
+            Player* member = itr->GetSource();
+            if (member && member != bot && member->IsAlive())
+                return false;
+        }
+        return true;
+    }
+
+    bool HoldsCorpseForParty(Player* bot, BotAIState& state)
+    {
+        BotDeathPolicy::Inputs in;
+        in.groupedWithRealPlayer = HasRealPartyMember(bot);
+        in.partyAllDead = PartyAllDead(bot);
+        in.deadForMs = state.deathHoldMs;
+        in.releaseTimeoutSec = CorpseHoldTimeoutSec();
+        in.explicitRelease = BotAI::ConsumeExplicitCorpseRelease(bot->GetGUID());
+        return BotDeathPolicy::ShouldHoldCorpse(in);
+    }
+}
+
 // Called every tick a bot is dead, instead of the normal role update -- see BotAI::Update.
 // Mirrors what a real player does on death, in three phases:
 //  1. Body not yet released: a real player who sees a healer coming waits instead of
@@ -5915,6 +5989,12 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
         state.spiritReleaseFails = 0;
         state.deadStuckMs = 0;
         state.ghostDurationMs += diff;
+        state.deathHoldMs += diff;
+
+        // A grouped ghost waits as well: walking to the corpse and reclaiming it is the self-revive
+        // the hold policy exists to stop.
+        if (HoldsCorpseForParty(bot, state))
+            return;
 
         // Failsafe: if a ghost has been unable to reach its corpse for > 3 minutes (e.g. unreachable terrain),
         // accept spirit resurrection instead of being permanently stuck.
@@ -6148,6 +6228,13 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
             return;
         }
     }
+
+    // A bot that died next to its party lies there and waits for the resurrection: releasing and
+    // teleporting to a graveyard pulled it out of the pull and away from the players who were about
+    // to rez it. See DeathReleasePolicy.h for when it may still let go on its own.
+    state.deathHoldMs += diff;
+    if (HoldsCorpseForParty(bot, state))
+        return;
 
     if (!state.awaitingRezGrace)
     {
@@ -6611,6 +6698,9 @@ void Update(Player* bot, uint32 diff)
     if (state.wasDead)
     {
         state.wasDead = false;
+        state.deathHoldMs = 0;
+        state.awaitingRezGrace = false;
+        BotAI::ConsumeExplicitCorpseRelease(bot->GetGUID());
         state.recoverAfterDeath = true;
         state.recoverAfterDeathMs = 0;
         BotMovement::ForceReleaseOwner(bot, MoveOwner::Corpse);
