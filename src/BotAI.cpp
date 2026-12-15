@@ -102,7 +102,6 @@
 #include "BotFlee.h"
 #include "BotFollowGuards.h"
 #include "BotFocusFire.h"
-#include "BotPartyEngage.h"
 #include "BotFormations.h"
 #include "BotMovement.h"
 #include "BotProgression.h"
@@ -298,10 +297,6 @@ struct BotAIState
     uint32 grindAnchorMapId = 0;
     float grindAnchorX = 0.0f, grindAnchorY = 0.0f, grindAnchorZ = 0.0f;
     uint32 nextGrindScanMs = 0;
-
-    // Party auto-engage (see TryPartyAutoEngage): absolute timestamp before which the initiating
-    // bot does not scan for a fight to start, so an empty area is not grid-scanned every tick.
-    uint32 nextAutoEngageAtMs = 0;
 
     // The most recent Unit this bot had as Unit::GetVictim(), remembered across the single tick
     // where that stops being true (killed, fled out of range, whatever) so TryAutoLootDeadTarget
@@ -4392,229 +4387,6 @@ void TryMaintainBuff(Player* bot, uint32 diff, BotAIState& state)
     }
 }
 
-// CoA party auto-engage (CoaBots.Party.AutoEngage, default on): a player-led party standing in
-// the open world with nothing to fight starts a fight on its own. The tank picks the target (or,
-// without a tank, one damage/support bot does and the rest follow it through the normal focus
-// logic -- exactly one bot is ever the initiator, so the party does not scatter over the pack).
-// The player's own selected hostile creature wins over anything the initiator would pick itself.
-// This is deliberately conservative: not in dungeons/raids/battlegrounds (AutoDungeon and the BG
-// AI own those), not in cities/sanctuaries, never a player or a player-owned unit, and the group
-// has to be fit to fight (nobody dead, in combat, resting, too far behind, hurt or low on mana).
-class PartyEngageTargetCheck
-{
-public:
-    PartyEngageTargetCheck(Player* me, float range, uint32 maxLevel)
-        : _me(me), _range(range), _maxLevel(maxLevel) { }
-
-    bool operator()(Unit* u)
-    {
-        if (!u || !u->IsAlive())
-            return false;
-        // Never start PvP: players, their pets and anything owned by a player are not targets.
-        if (u->IsPlayer() || u->GetCharmerOrOwnerPlayerOrPlayerItself())
-            return false;
-        if (u->GetCreatureType() == CREATURE_TYPE_TOTEM)
-            return false;
-
-        GrindHostileUnitCheck base(_me, _range, _maxLevel);
-        if (!base(u))
-            return false;
-
-        // Do not take a mob that is already fighting somebody outside the party.
-        if (Unit* victim = u->GetVictim())
-        {
-            Player* victimPlayer = victim->ToPlayer();
-            if (!victimPlayer || !_me->GetGroup() || victimPlayer->GetGroup() != _me->GetGroup())
-                return false;
-        }
-
-        if (Creature* creature = u->ToCreature())
-        {
-            if (creature->IsInEvadeMode())
-                return false;
-            if (CreatureTemplate const* info = creature->GetCreatureTemplate())
-                if (info->rank == CREATURE_ELITE_WORLDBOSS)
-                    return false;
-        }
-
-        _range = std::min(_range, _me->GetDistance(u));
-        return true;
-    }
-
-private:
-    Player* _me;
-    float _range;
-    uint32 _maxLevel;
-};
-
-// Why the party is not fit to start a fight right now, empty when it is. Mirrors
-// AutoDungeonWaitReason's checks (dead, in combat, too far behind, hurt, low on mana, resting)
-// but without that function's auto-dungeon state and hysteresis: an open-world party that is
-// recovering simply waits, and once everyone is recovered the tank starts the next fight.
-// The decision itself is BotPartyEngage::EvaluateParty (pure, tested without a world).
-std::string PartyEngageWaitReason(Player* initiator, std::vector<Player*> const& members)
-{
-    for (Player* member : members)
-    {
-        if (!member)
-            continue;
-
-        BotPartyEngage::PartyMember info;
-        info.isBot = member->IsBot();
-        info.alive = member->IsAlive();
-        info.sameMap = member->GetMapId() == initiator->GetMapId();
-        info.inCombat = member->IsInCombat();
-        info.healthPct = member->GetHealthPct();
-        if (member != initiator && info.sameMap)
-            info.distanceFromInitiator = initiator->GetDistance(member);
-        info.usesMana = member->getPowerType() == POWER_MANA && member->GetMaxPower(POWER_MANA) > 0;
-        if (info.usesMana)
-            info.manaPct = member->GetPower(POWER_MANA) * 100.0f / member->GetMaxPower(POWER_MANA);
-        if (member->IsBot())
-        {
-            auto it = states.find(member->GetGUID());
-            if (it != states.end())
-                info.resting = it->second.isResting || it->second.flee.fleeing || it->second.recoverAfterDeath;
-        }
-
-        switch (BotPartyEngage::EvaluateParty(info))
-        {
-            case BotPartyEngage::WaitReason::None:
-                break;
-            case BotPartyEngage::WaitReason::MemberDead:
-                return std::string(member->GetName()) + " is dead";
-            case BotPartyEngage::WaitReason::MemberInCombat:
-                return std::string(member->GetName()) + " is in combat";
-            case BotPartyEngage::WaitReason::MemberTooFar:
-                return std::string(member->GetName()) + " is too far behind";
-            case BotPartyEngage::WaitReason::MemberHurt:
-                return std::string(member->GetName()) + " is hurt";
-            case BotPartyEngage::WaitReason::MemberLowMana:
-                return std::string(member->GetName()) + " is low on mana";
-            case BotPartyEngage::WaitReason::MemberResting:
-                return std::string(member->GetName()) + " is resting";
-        }
-    }
-    return {};
-}
-
-bool TryPartyAutoEngage(Player* bot, BotRole role, BotAIState& state)
-{
-    if (!sConfigMgr->GetOption<bool>("CoaBots.Party.AutoEngage", true))
-        return false;
-
-    uint32 const now = getMSTime();
-    if (now < state.nextAutoEngageAtMs)
-        return false;
-
-    Group* group = bot->GetGroup();
-    if (!group || !bot->IsAlive() || bot->IsInCombat())
-        return false;
-
-    Map* map = bot->GetMap();
-    if (!map || map->IsDungeon() || map->IsRaid() || map->IsBattlegroundOrArena())
-        return false;
-    if (IsCityOrSanctuary(bot))
-        return false;
-    if (state.manualCommand == BotManualCommand::Stay || state.InManualTakeover(now))
-        return false;
-    if (state.isResting || state.flee.fleeing || state.recoverAfterDeath)
-        return false;
-
-    Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
-    // Only a real-player-led party needs an initiator. A bot-only party's leader already lives
-    // its own open-world life (UpdateSoloWorld / TryGrindWhenSolo) and the rest follow it.
-    if (!leader || leader == bot || leader->IsBot())
-        return false;
-    if (!leader->IsAlive() || leader->GetMapId() != bot->GetMapId())
-        return false;
-
-    uint32 const cooldownMs = sConfigMgr->GetOption<uint32>("CoaBots.Party.AutoEngageCooldownMs",
-        BotPartyEngage::DefaultCooldownMs);
-    float const radius = sConfigMgr->GetOption<float>("CoaBots.Party.AutoEngageRadius", BotPartyEngage::DefaultRadius);
-    if (radius <= 0.0f)
-        return false;
-
-    static std::unordered_map<ObjectGuid, std::string> lastWaitReason;
-
-    // Exactly one initiator per group: the tank if the party has one, otherwise the first
-    // damage/support bot in group order. Everyone else keeps waiting -- their existing focus
-    // logic picks up the initiator's victim, so the party ends up on one target.
-    // BotPartyEngage::PickInitiator makes the choice (pure, tested without a world).
-    std::vector<BotPartyEngage::BotMember> bots;
-    std::vector<Player*> members;
-    for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
-    {
-        Player* member = itr->GetSource();
-        if (!member)
-            continue;
-        BotPartyEngage::BotMember entry;
-        entry.isBot = member->IsBot();
-        entry.alive = member->IsAlive();
-        entry.sameMap = member->GetMapId() == bot->GetMapId();
-        if (entry.isBot)
-        {
-            BotRole const memberRole = BotAI::GetRole(member->GetGUID());
-            entry.role = memberRole == BotRole::Tank ? BotPartyEngage::Role::Tank
-                       : (memberRole == BotRole::Healer ? BotPartyEngage::Role::Healer
-                                                       : BotPartyEngage::Role::DamageOrSupport);
-            auto it = states.find(member->GetGUID());
-            if (it != states.end())
-                entry.resting = it->second.isResting || it->second.flee.fleeing || it->second.recoverAfterDeath;
-        }
-        bots.push_back(entry);
-        members.push_back(member);
-    }
-    int const initiator = BotPartyEngage::PickInitiator(bots);
-    if (initiator < 0 || members[initiator] != bot)
-        return false;
-
-    std::string const waitReason = PartyEngageWaitReason(bot, members);
-    if (!waitReason.empty())
-    {
-        state.nextAutoEngageAtMs = now + cooldownMs;
-        std::string& last = lastWaitReason[bot->GetGUID()];
-        if (last != waitReason)
-        {
-            last = waitReason;
-            LOG_INFO("module.coa-playerbots", "PartyEngage: bot '{}' waits: {}.", bot->GetName(), waitReason);
-        }
-        return false;
-    }
-    lastWaitReason[bot->GetGUID()].clear();
-
-    uint32 const maxLevel = bot->GetLevel() + GrindMaxLevelAbove();
-    Unit* target = nullptr;
-
-    // The player's own selection comes first: if the player has picked a hostile creature, the
-    // party engages that one instead of whatever happens to stand closest to the tank.
-    if (Unit* selected = leader->GetSelectedUnit())
-    {
-        float const pickRange = std::max(radius, BotPartyEngage::PlayerPickMinRadius);
-        PartyEngageTargetCheck check(bot, pickRange, maxLevel);
-        if (check(selected))
-            target = selected;
-    }
-    bool const fromPlayerSelection = target != nullptr;
-    if (!target)
-    {
-        PartyEngageTargetCheck check(bot, radius, maxLevel);
-        Acore::UnitLastSearcher<PartyEngageTargetCheck> searcher(bot, target, check);
-        Cell::VisitObjects(bot, searcher, radius);
-    }
-
-    state.nextAutoEngageAtMs = now + cooldownMs;
-    if (!target)
-        return false;
-
-    LOG_INFO("module.coa-playerbots", "PartyEngage: {} '{}' starts the fight with '{}' (entry {}) at {:.1f} yd{}.",
-        role == BotRole::Tank ? "tank" : (role == BotRole::Healer ? "healer" : "damage"),
-        bot->GetName(), target->GetName(), target->GetEntry(), bot->GetDistance(target),
-        fromPlayerSelection ? " (the player's selected target)" : "");
-    bot->Attack(target, true);
-    return true;
-}
-
 // CoA: may this bot join a fight another companion is already in? Only while that companion is
 // still where the group is. Player report: a bot dies (or stalls) at a doorway, keeps its mobs
 // there, and every other bot inherits that fight and runs back into the doorway -- the whole
@@ -5393,9 +5165,6 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
                 WorldBrain::Suspend(bot, bot->GetGroup() ? SuspendReason::Grouped : SuspendReason::ManualCommand);
                 if (combatRole == BotRole::Tank && state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()))
                     TryAutoPullInInstance(bot);
-                // Open-world party auto-engage: the group has no target and is not fighting, so
-                // one bot (the tank first) starts a fight; the rest follow through focus fire.
-                TryPartyAutoEngage(bot, combatRole, state);
             }
         }
         return;
