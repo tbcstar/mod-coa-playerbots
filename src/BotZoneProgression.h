@@ -47,6 +47,9 @@ namespace BotZoneProgression
 
     // Checks if the specified zone is appropriate for the bot's current level
     bool IsZoneAppropriateForLevel(uint32 zoneId, uint8 level);
+    // Same check for a live bot, also accepting its own race's starting valley by position when
+    // the server numbers starting valleys with custom zone ids unknown to the stock whitelist.
+    bool IsZoneAppropriateForLevel(Player const* bot);
 
     // Checks if any non-bot (real human) player is within radius yards
     bool IsRealPlayerNearby(Player* bot, float radius = 50.0f);

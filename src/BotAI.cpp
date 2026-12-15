@@ -6939,7 +6939,7 @@ void Update(Player* bot, uint32 diff)
     if (state.lastLevel == 0)
     {
         state.lastLevel = currentLevel;
-        if (!BotZoneProgression::IsZoneAppropriateForLevel(bot->GetZoneId(), currentLevel) || BotZoneProgression::ExpansionBlocked(bot))
+        if (!BotZoneProgression::IsZoneAppropriateForLevel(bot) || BotZoneProgression::ExpansionBlocked(bot))
             BotZoneProgression::QueueRelocation(bot);
         // Gear that does not suit the bot (empty slots, pieces above its level, the weapon type its spells need missing) is
         // fixed once per login, through the same throttled queue the gear repair command uses.
@@ -6962,7 +6962,7 @@ void Update(Player* bot, uint32 diff)
         if (BotSpawn::NeedsGearRefit(bot))
             BotGear::Queue(bot);
         SpellResolver::Invalidate(bot->GetGUID());
-        if (!BotZoneProgression::IsZoneAppropriateForLevel(bot->GetZoneId(), currentLevel) || BotZoneProgression::ExpansionBlocked(bot))
+        if (!BotZoneProgression::IsZoneAppropriateForLevel(bot) || BotZoneProgression::ExpansionBlocked(bot))
             BotZoneProgression::QueueRelocation(bot);
     }
 

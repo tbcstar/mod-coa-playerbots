@@ -364,8 +364,31 @@ namespace BotZoneProgression
         return hubs;
     }
 
+    namespace
+    {
+        // CoA's AreaTable gives the 1-10 starting valleys their own zone ids instead of the stock
+        // parent-zone ids below. Check them as the stock zone they replace so level rules still apply.
+        uint32 CanonicalZoneId(uint32 zoneId)
+        {
+            switch (zoneId)
+            {
+                case 10138: return 12;   // Northshire Valley
+                case 10139: return 1;    // Coldridge Valley
+                case 10140: return 85;   // Deathknell
+                case 10141: return 3430; // Sunstrider Isle
+                case 10142: return 3524; // Ammen Vale
+                case 10143: return 141;  // Shadowglen
+                case 10144: return 14;   // Valley of Trials
+                case 10146: return 215;  // Camp Narache
+                default: return zoneId;
+            }
+        }
+    }
+
     bool IsZoneAppropriateForLevel(uint32 zoneId, uint8 level)
     {
+        zoneId = CanonicalZoneId(zoneId);
+
         // Confirmed live: zone 876 (GM Island) matched no deny-list below and fell through to
         // the permissive "no explicit hub entry" default, so bots parked there (leftover from
         // being cloned off a hand-made test character -- see BuildClassTemplateRoster) never
@@ -499,6 +522,36 @@ namespace BotZoneProgression
         return true;
     }
 
+    bool IsZoneAppropriateForLevel(Player const* bot)
+    {
+        if (!bot)
+            return false;
+
+        if (IsZoneAppropriateForLevel(bot->GetZoneId(), bot->GetLevel()))
+            return true;
+
+        // Starting valleys added by custom content can carry their own zone ids, which no stock
+        // whitelist knows about. At starter level a bot standing in its own race's starting hub
+        // area is in the right place whatever its valley is numbered, so fall back to a
+        // level/position test instead of repeatedly relocating it to the hub it already stands in.
+        if (bot->GetLevel() <= 10)
+        {
+            if (ZoneHub const* start = GetStartingHubForRace(bot->getRace()))
+            {
+                if (bot->GetMapId() == start->mapId)
+                {
+                    float const dx = bot->GetPositionX() - start->x;
+                    float const dy = bot->GetPositionY() - start->y;
+                    float const dz = bot->GetPositionZ() - start->z;
+                    if (dx * dx + dy * dy + dz * dz <= 300.0f * 300.0f)
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     bool IsRealPlayerNearby(Player* bot, float radius)
     {
         if (!bot || !bot->IsInWorld())
@@ -568,6 +621,17 @@ namespace BotZoneProgression
 
         if (!dest)
             return false;
+
+        // Already at the chosen hub: teleporting onto the same spot only repeats the relocation
+        // check on the next tick without changing anything (starter hubs are a single point).
+        if (bot->GetMapId() == dest->mapId)
+        {
+            float const dx = bot->GetPositionX() - dest->x;
+            float const dy = bot->GetPositionY() - dest->y;
+            float const dz = bot->GetPositionZ() - dest->z;
+            if (dx * dx + dy * dy + dz * dz <= 50.0f * 50.0f)
+                return false;
+        }
 
         // A bot that levels into a new bracket travels there the way a player would -- walks to a
         // flight master and flies -- whenever its known flight paths reach the new hub. Teleporting

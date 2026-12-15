@@ -882,12 +882,14 @@ namespace BotMovement
             }
             CoaBotPerf::Increment("path_requests");
             if (reusePath && !forceDestination && (path.GetPathType() & PATHFIND_NORMAL) &&
-                !(path.GetPathType() & PATHFIND_INCOMPLETE))
+                !(path.GetPathType() & (PATHFIND_INCOMPLETE | PATHFIND_NOT_USING_PATH)))
                 validatedPath = path.GetPath();
-            if (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_NOT_USING_PATH))
+            PathType const pathType = path.GetPathType();
+            if ((pathType & PATHFIND_NOPATH) ||
+                ((pathType & PATHFIND_NOT_USING_PATH) && !(pathType & PATHFIND_NORMAL)))
             {
                 pathValid = false;
-                failedPathType = uint32(path.GetPathType());
+                failedPathType = uint32(pathType);
             }
         }
 
