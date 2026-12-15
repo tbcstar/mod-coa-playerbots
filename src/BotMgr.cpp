@@ -119,6 +119,19 @@ char const* RoleToString(BotRole role)
     }
 }
 
+// Chinese labels for player-facing feedback. RoleToString() stays the protocol token sent to
+// the addon (BOTS:/ROLES:/SPEC: lines) and must not be translated.
+char const* RoleToChineseName(BotRole role)
+{
+    switch (role)
+    {
+        case BotRole::Tank: return "坦克";
+        case BotRole::Healer: return "治疗";
+        case BotRole::Support: return "辅助";
+        case BotRole::Dps: default: return "输出";
+    }
+}
+
 // The Stormbringer kit leaves three auras on the character: its two permanent class passives and
 // the Stormcloud debuff. All three are written to character_aura by SaveToDB, and the elemental and
 // lightning visuals they drive outlive the bot. Player::_SaveAuras() rewrites every character_aura
@@ -3152,8 +3165,8 @@ void BotMgr::SetRole(ObjectGuid::LowType charLowGuid, std::string const& roleNam
         LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr::SetRole: bot '{}' role reset to auto (detected {} from spec {} '{}').",
             bot->GetName(), roleStr, activeSpec, specName ? specName : "unknown");
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' role reset to auto (detected {} from spec {} '{}').",
-                bot->GetName(), roleStr, activeSpec, specName ? specName : "unknown");
+            handler->PSendSysMessage("BotMgr: 机器人“{}”的职业定位已重置为自动（根据专精 {}“{}”判定为{}）。",
+                bot->GetName(), activeSpec, specName ? specName : "未知", RoleToChineseName(autoRole));
         return;
     }
 
@@ -3169,7 +3182,7 @@ void BotMgr::SetRole(ObjectGuid::LowType charLowGuid, std::string const& roleNam
     else
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: unknown role '{}' -- expected dps, tank, healer, support, or auto.", roleName);
+            handler->PSendSysMessage("BotMgr: 未知的职业定位“{}”，可选值为 dps、tank、healer、support 或 auto。", roleName);
         return;
     }
 
@@ -3186,8 +3199,8 @@ void BotMgr::SetRole(ObjectGuid::LowType charLowGuid, std::string const& roleNam
         LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr::SetRole: bot '{}' (class {}) has no {} spec available -- role change refused.",
             bot->GetName(), uint32(bot->getClass()), normalized);
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no {} spec available for its class -- role change refused.",
-                bot->GetName(), normalized);
+            handler->PSendSysMessage("BotMgr: 机器人“{}”的职业没有可用的{}专精，已拒绝更改职业定位。",
+                bot->GetName(), RoleToChineseName(role));
         return;
     }
 
@@ -3198,7 +3211,7 @@ void BotMgr::SetRole(ObjectGuid::LowType charLowGuid, std::string const& roleNam
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr::SetRole: bot '{}' role manually set to {} (guid {}).",
         bot->GetName(), normalized, charLowGuid);
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' role manually set to {}.", bot->GetName(), normalized);
+        handler->PSendSysMessage("BotMgr: 机器人“{}”的职业定位已手动设为{}。", bot->GetName(), RoleToChineseName(role));
 }
 
 void BotMgr::CheckRole(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
@@ -3213,13 +3226,12 @@ void BotMgr::CheckRole(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     }
 
     BotRole role = BotAI::GetRole(bot->GetGUID());
-    char const* roleStr = RoleToString(role);
     uint32 activeSpec = bot->GetPlayerSetting("core.ascension_active_spec", 0).value;
     char const* specName = BotAI::GetSpecName(bot->getClass(), activeSpec);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' effective role is {} (spec {} '{}').",
-            bot->GetName(), roleStr, activeSpec, specName ? specName : "unknown");
+        handler->PSendSysMessage("BotMgr: 机器人“{}”当前的有效职业定位为{}（专精 {}“{}”）。",
+            bot->GetName(), RoleToChineseName(role), activeSpec, specName ? specName : "未知");
 
     BotAI::ReportSpellbookRoleSignals(bot, handler);
 }
@@ -3245,7 +3257,7 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
         if (specId < 1 || specId > maxSpecs)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: specialization {} is not valid for bot '{}' (class {}, specs 1-{}).",
+                handler->PSendSysMessage("BotMgr: 专精 {} 对机器人“{}”无效（职业 {}，可用专精 1-{}）。",
                     specId, bot->GetName(), uint32(classId), maxSpecs);
             return;
         }
@@ -3256,8 +3268,8 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
         bool const built = BotTalentBuilds::ApplyRebornBuild(bot);
         BotAI::SpellResolver::Invalidate(bot->GetGUID());
         if (handler)
-            handler->PSendSysMessage("BotMgr: Reborn bot '{}' is now spec {} ({}); talent build {}.", bot->GetName(), specId,
-                BotAI::GetSpecName(classId, specId), built ? "applied" : "not applied yet (dead or in combat; the upkeep retries)");
+            handler->PSendSysMessage("BotMgr: Reborn 机器人“{}”现已切换至专精 {}（{}）；天赋配置{}。", bot->GetName(), specId,
+                BotAI::GetSpecName(classId, specId), built ? "已应用" : "尚未应用（已死亡或正在战斗，维护流程会自动重试）");
         return;
     }
 
@@ -3274,7 +3286,7 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
         if (!AscensionClassServiceBridge::SwitchSpecialization(bot, specId))
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: specialization {} is not valid for bot '{}' (class {}).",
+                handler->PSendSysMessage("BotMgr: 专精 {} 对机器人“{}”无效（职业 {}）。",
                     specId, bot->GetName(), uint32(bot->getClass()));
             LOG_ERROR(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: SwitchSpecialization rejected spec {} for bot '{}' (class {}).",
                 specId, bot->GetName(), uint32(bot->getClass()));
@@ -3341,8 +3353,8 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
     BotAI::ActionEvaluator::ClearThrottles(bot->GetGUID());
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' spent {} talent(s) ({} skipped, budget or other limit) for specialization {} '{}' (detected role: {}).",
-            bot->GetName(), learned, skipped, specId, specName ? specName : "unknown", roleStr);
+        handler->PSendSysMessage("BotMgr: 机器人“{}”为专精 {}“{}”投入了 {} 点天赋（跳过 {} 点，受点数预算或其他限制），判定职业定位为{}。",
+            bot->GetName(), learned, skipped, specId, specName ? specName : "未知", RoleToChineseName(autoRole));
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' (class {}) spent {} talent(s), skipped {}, for spec {} '{}' (role: {}).",
         bot->GetName(), uint32(bot->getClass()), learned, skipped, specId, specName ? specName : "unknown", roleStr);
 }
@@ -3389,7 +3401,7 @@ void BotMgr::QuickFillGroup(Player* commander, ChatHandler* handler)
     if (!slotsLeft)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: group is already full ({} members).", currentSize);
+            handler->PSendSysMessage("BotMgr: 队伍已满（{} 名成员）。", currentSize);
         return;
     }
 
@@ -3516,9 +3528,9 @@ void BotMgr::QuickFillGroup(Player* commander, ChatHandler* handler)
     if (handler)
     {
         if (selected.empty())
-            handler->PSendSysMessage("BotMgr: quick-fill found no eligible bots for the roles still needed.");
+            handler->PSendSysMessage("BotMgr: 快速补员未找到仍缺职业定位的合适机器人。");
         else
-            handler->PSendSysMessage("BotMgr: quick-fill invited {} bot(s).", uint32(selected.size()));
+            handler->PSendSysMessage("BotMgr: 快速补员已邀请 {} 个机器人。", uint32(selected.size()));
     }
 }
 
@@ -3530,7 +3542,7 @@ void BotMgr::InviteBotForRole(Player* commander, BotRole role, ChatHandler* hand
     if (Group* group = commander->GetGroup(); group && group->IsFull())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: your group is full.");
+            handler->SendSysMessage("BotMgr: 你的队伍已满。");
         return;
     }
 
@@ -3584,7 +3596,7 @@ void BotMgr::InviteBotForRole(Player* commander, BotRole role, ChatHandler* hand
     if (!chosen)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no free {} bot of your faction is online.", RoleToString(role));
+            handler->PSendSysMessage("BotMgr: 你所在阵营没有在线的空闲{}机器人。", RoleToChineseName(role));
         return;
     }
 
@@ -3602,7 +3614,7 @@ void BotMgr::InviteBotForRole(Player* commander, BotRole role, ChatHandler* hand
     packet << uint32(0);
     commander->GetSession()->HandleGroupInviteOpcode(packet);
     if (handler)
-        handler->PSendSysMessage("BotMgr: invited {} ({}).", chosen->GetName(), RoleToString(role));
+        handler->PSendSysMessage("BotMgr: 已邀请 {}（{}）。", chosen->GetName(), RoleToChineseName(role));
 }
 
 std::vector<std::string> BotMgr::GetBotList(Player* commander, BotListQuery const& query) const
@@ -3692,13 +3704,13 @@ void BotMgr::InviteBotToGroup(Player* commander, ObjectGuid::LowType botGuid, Ch
     if (!bot || bot == commander || bot->GetGroup() || bot->GetTeamId() != commander->GetTeamId())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: that bot is not available any more.");
+            handler->SendSysMessage("BotMgr: 该机器人已不可用。");
         return;
     }
     if (Group* group = commander->GetGroup(); group && group->IsFull())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: your group is full.");
+            handler->SendSysMessage("BotMgr: 你的队伍已满。");
         return;
     }
     WorldPacket packet;
@@ -3714,7 +3726,7 @@ void BotMgr::InviteBotToGuild(Player* commander, ObjectGuid::LowType botGuid, Ch
     if (!bot || !guild || bot->GetGuildId() || bot->GetGuildIdInvited() || bot->GetTeamId() != commander->GetTeamId())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: that bot cannot be invited to your guild.");
+            handler->SendSysMessage("BotMgr: 无法邀请该机器人加入你的公会。");
         return;
     }
     // The guild's own check of the commander's invite right runs inside; a bot joins as soon as it is invited.
@@ -3816,7 +3828,7 @@ void BotMgr::TeleportBotsToPlayer(Player* commander, ChatHandler* handler)
     if (commander->IsInCombat())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: cannot teleport bots to you while you are in combat.");
+            handler->SendSysMessage("BotMgr: 战斗中无法将机器人传送到你身边。");
         return;
     }
 
@@ -3824,7 +3836,7 @@ void BotMgr::TeleportBotsToPlayer(Player* commander, ChatHandler* handler)
     if (!group)
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: you are not in a group.");
+            handler->SendSysMessage("BotMgr: 你不在队伍中。");
         return;
     }
 
@@ -3855,9 +3867,9 @@ void BotMgr::TeleportBotsToPlayer(Player* commander, ChatHandler* handler)
     if (handler)
     {
         if (teleported)
-            handler->PSendSysMessage("BotMgr: teleporting {} bot(s) to you.", teleported);
+            handler->PSendSysMessage("BotMgr: 正在将 {} 个机器人传送到你身边。", teleported);
         else
-            handler->SendSysMessage("BotMgr: no bots needed to be teleported.");
+            handler->SendSysMessage("BotMgr: 没有需要传送的机器人。");
     }
 }
 
