@@ -522,6 +522,13 @@ CoaBots.Economy.PriceSpreadMaxPercent = 10
 #                     (only the dead/gone companion rule stays active).
 #        Default:     40
 #
+#    The real group leader's currently selected target (alive, attackable, not a player or a
+#    player-owned unit, and within Follow.MaxLeadDistance of the leader) is an explicit engage
+#    order for the whole party, tank included, even while the leader is still out of combat.
+#    Deselecting it or selecting another target releases the bots back to following until a
+#    fight has actually started, after which they finish it. With nothing selected the party
+#    never picks its own open-world fight; dungeon AutoDungeon pulling is unchanged.
+#
 
 CoaBots.Move.IgnoreAllyAnchors = 1
 CoaBots.Follow.MaxLeadDistance = 40

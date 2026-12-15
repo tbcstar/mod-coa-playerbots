@@ -32,6 +32,7 @@
 
 #include "BotAI.h"
 #include "BotManualTakeover.h"
+#include "BotPlayerTarget.h"
 #include "pvp/PvpCheckPacer.h"
 #include "dungeon/DcNeverTargetRegistry.h"
 #include "dungeon/DungeonRoster.h"
@@ -272,6 +273,13 @@ struct BotAIState
     // Manual command from the bot-control addon -- see BotManualCommand's comment in BotAI.h.
     BotManualCommand manualCommand = BotManualCommand::None;
     ObjectGuid pullTargetGuid;
+
+    // The target this bot started engaging purely because the real group leader had it
+    // selected (BotPlayerTarget.h). While out of combat the bot follows the leader's current
+    // selection: deselecting or picking another target releases this one. Once the fight has
+    // started the bot finishes it; the guid is cleared on the first out-of-combat tick where
+    // the leader no longer selects it.
+    ObjectGuid playerEngageTargetGuid;
 
     // Manual takeover window (BotManualTakeover.h): armed by Follow/Stay/STOPATTACK. While it
     // is active the autonomous takeover paths (leader target, retaliation, solo grind,
@@ -4457,6 +4465,41 @@ static bool CompanionAllyInReach(Player* bot, Player* ally)
 // only ever attacks this one cannot scatter across a pack, and a focus that is dead, on another
 // map or too far from the leader (CompanionFightInReach) does not exist at all, so the bot holds
 // instead of running to it.
+// The real group leader's current selection is an explicit engage order for the party,
+// even while the leader is out of combat. Returns the selected hostile only when it
+// passes the pure BotPlayerTarget rules (alive, in world, same map, attackable, not a
+// player or player-owned unit, within the leader's follow reach).
+static Unit* FindLeaderSelectedEngageTarget(Player* bot, Player* leader)
+{
+    if (!bot || !leader || leader == bot || leader->IsBot() || !leader->IsAlive() ||
+        !leader->IsInWorld() || leader->GetMapId() != bot->GetMapId())
+        return nullptr;
+
+    Unit* selected = leader->GetSelectedUnit();
+    if (!selected)
+        return nullptr;
+
+    BotPlayerTarget::Selection selection;
+    selection.present = true;
+    selection.alive = selected->IsAlive();
+    selection.inWorld = selected->IsInWorld();
+    selection.sameMap = selected->GetMapId() == bot->GetMapId();
+    selection.playerControlled = selected->IsPlayer() ||
+        (selected->GetOwner() && selected->GetOwner()->IsPlayer());
+    if (selection.alive && selection.inWorld && selection.sameMap)
+    {
+        selection.attackable = bot->IsValidAttackTarget(selected);
+        selection.targetToLeaderDistance = leader->GetDistance(selected);
+    }
+    else
+        selection.attackable = false;
+
+    float const maxDistance = sConfigMgr->GetOption<float>("CoaBots.Follow.MaxLeadDistance", 40.0f);
+    if (!BotPlayerTarget::IsEngageOrder(selection, maxDistance))
+        return nullptr;
+    return selected;
+}
+
 static Unit* FindGroupFocusTarget(Player* bot, Group* group)
 {
     if (!group)
@@ -4465,6 +4508,12 @@ static Unit* FindGroupFocusTarget(Player* bot, Group* group)
     Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
     if (leader == bot)
         leader = nullptr;
+
+    // The leader's explicit selection outranks every vote/victim while it is valid, whether
+    // or not the leader has entered combat (a selected mob can still be yellow).
+    if (leader && !leader->IsBot())
+        if (Unit* selected = FindLeaderSelectedEngageTarget(bot, leader))
+            return selected;
 
     std::vector<Unit*> units;
     std::vector<BotFocusFire::Candidate> candidates;
@@ -4588,6 +4637,12 @@ Unit* FindGroupCombatTarget(Player* bot, Group* group)
     Player* anchorLeader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
     if (anchorLeader == bot)
         anchorLeader = nullptr;
+
+    // A real leader's current selection engages the party even out of combat; it outranks a
+    // victim the leader may still be swinging at or anything another member is fighting.
+    if (anchorLeader && !anchorLeader->IsBot())
+        if (Unit* selected = FindLeaderSelectedEngageTarget(bot, anchorLeader))
+            return selected;
 
     if (anchorLeader)
         if (Unit* target = combatTargetOf(anchorLeader))
@@ -4911,14 +4966,55 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
             return;
     }
 
-    Unit* target = bot->GetVictim();
+    Group* group = bot->GetGroup();
+    Player* groupLeader = group ? ObjectAccessor::FindPlayer(group->GetLeaderGUID()) : nullptr;
+    if (groupLeader == bot)
+        groupLeader = nullptr;
+
+    // Only a real player's pick is an engage order; a bot leader's target is not.
+    Unit* leaderSelection = nullptr;
+    if (groupLeader && !groupLeader->IsBot())
+        leaderSelection = FindLeaderSelectedEngageTarget(bot, groupLeader);
+
+    // While the bot is still out of combat, it follows the leader's current selection: a
+    // deselect or a switch to another target releases the old victim so acquisition below
+    // can pick the new one (or go back to following). Once a real fight has started, the
+    // bot finishes it regardless of what the leader has selected.
+    bool releasedSelectedTarget = false;
+    if (!state.playerEngageTargetGuid.IsEmpty())
+    {
+        bool const leaderStillSelectsIt = leaderSelection &&
+            leaderSelection->GetGUID() == state.playerEngageTargetGuid;
+        if (!BotPlayerTarget::StillFollowingSelection(leaderStillSelectsIt, bot->IsInCombat()))
+        {
+            if (bot->GetVictim() && bot->GetVictim()->GetGUID() == state.playerEngageTargetGuid)
+            {
+                bot->AttackStop();
+                releasedSelectedTarget = true;
+            }
+            state.playerEngageTargetGuid.Clear();
+        }
+    }
+
+    Unit* target = releasedSelectedTarget ? nullptr : bot->GetVictim();
     // Stay means "don't go looking for a fight" -- skip inheriting the leader's target, but
     // an existing victim (e.g. a Pull that just fired) and the attacker-retaliation fallback
     // below both still apply, since Stay is about not *initiating*, not about refusing to
     // fight at all. A manual takeover is stricter: the player owns the bot, so no automatic
     // target acquisition at all.
     if (!target && state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()))
-        target = FindGroupCombatTarget(bot, bot->GetGroup());
+        target = FindGroupCombatTarget(bot, group);
+
+    // Record/log an engagement that began on the leader's selection (out of combat). This
+    // is also what lets the cleanup above release it if the leader deselects before combat.
+    if (target && leaderSelection && target == leaderSelection && !bot->IsInCombat() &&
+        state.manualCommand != BotManualCommand::Stay && !state.InManualTakeover(getMSTime()) &&
+        state.playerEngageTargetGuid != target->GetGUID())
+    {
+        state.playerEngageTargetGuid = target->GetGUID();
+        LOG_INFO("module.coa-playerbots", "PlayerTarget: bot '{}' engages '{}' (entry {}) selected by leader '{}'.",
+            bot->GetName(), target->GetName(), target->GetEntry(), groupLeader->GetName());
+    }
 
     if (!target && bot->InBattleground())
         target = BotBattlegroundAI::FindHostilePvPTarget(bot, 40.0f);
@@ -5030,7 +5126,10 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
             uint32 const nowMs = getMSTime();
             bool const haveCurrent = !state.focusTargetGuid.IsEmpty();
             bool const currentValid = target && target->IsAlive() && bot->IsValidAttackTarget(target);
-            if (BotFocusFire::MaySwitchFocus(haveCurrent, currentValid, focus == target, nowMs,
+            // The leader's explicit pick overrides the dwell immediately; other group
+            // focus changes still wait out the minimum dwell.
+            if (focus == leaderSelection ||
+                BotFocusFire::MaySwitchFocus(haveCurrent, currentValid, focus == target, nowMs,
                     state.focusTargetSinceMs, dwellMs))
                 target = focus;
         }
@@ -5047,8 +5146,10 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
     // the bot doesn't ping-pong between similarly-threatening enemies every tick -- see
     // TargetEvaluator. Skipped when ThreatEvaluator just picked this tick's target for a Tank:
     // that's a higher-priority, already-scored decision this shouldn't immediately second-guess.
-    // A focus-firing DPS bot skips it entirely: the group's target is its target.
-    if (target && !threatOverride && !focusFireActive)
+    // A focus-firing DPS bot skips it entirely: the group's target is its target. A target
+    // the real leader explicitly selected is never refined away either.
+    bool const targetIsLeaderOrder = target && leaderSelection && target == leaderSelection;
+    if (target && !threatOverride && !focusFireActive && !targetIsLeaderOrder)
     {
         if (Unit* refined = TargetEvaluator::RefineTarget(bot, target))
         {
