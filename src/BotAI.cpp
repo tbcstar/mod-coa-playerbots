@@ -408,6 +408,12 @@ struct BotAIState
     uint32 ghostStraightUntilMs = 0;
     // How long the ghost has stood at its body waiting for the creatures around it to leave.
     uint32 ghostHoldMs = 0;
+    // Position anchor for the corpse-run no-progress timer: ghostMoveFailMs only resets once the ghost has moved
+    // away from here -- never just because Navigate() returned Moving.
+    float ghostProgressX = 0.0f;
+    float ghostProgressY = 0.0f;
+    float ghostProgressZ = 0.0f;
+    bool ghostProgressAnchor = false;
     // Set when a dead bot comes back (a corpse reclaim restores half its health): it rests to near full before it goes
     // on, instead of walking back into the mobs that killed it, which it did within seconds.
     bool recoverAfterDeath = false;
@@ -437,6 +443,9 @@ constexpr uint32 GHOST_STUCK_GIVE_UP_MS = 4000;
 // A ghost whose path is refused this long, and whose body is nearer than the range, walks the rest in a straight line.
 constexpr uint32 GHOST_STRAIGHT_AFTER_MS = 3000;
 constexpr float GHOST_STRAIGHT_RANGE = 350.0f;
+// A ghost that moved at least this far since its progress anchor is making progress: Navigate() alone cannot tell
+// (it reports Moving while merely waiting for a retry of a refused path, or for the work budget).
+constexpr float GHOST_PROGRESS_EPSILON = 1.0f;
 // A ghost at its body waits this long for hostile creatures standing next to it to wander off before it comes back
 // anyway; they usually killed it, and coming back at half health among them killed it again within seconds.
 constexpr uint32 GHOST_HOLD_MAX_MS = 45000;
@@ -6180,20 +6189,66 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
                 return;
             }
 
-            // The last stretch is being walked in a straight line (see below): do not plan over it.
+            // The last stretch (or the whole way) is being walked in a straight line after the mesh refused a path
+            // (see below): do not plan over it. Once the window has run out without bringing the ghost into reclaim
+            // range, walking straight cannot get it there (a wall, water, a height break in between): give the body
+            // up instead of retrying the same walk forever.
             if (state.ghostStraightUntilMs && int32(getMSTime() - state.ghostStraightUntilMs) < 0)
                 return;
-            state.ghostStraightUntilMs = 0;
+            if (state.ghostStraightUntilMs)
+            {
+                state.ghostStraightUntilMs = 0;
+                LOG_INFO("module.coa-playerbots", "CorpseRun: ghost '{}' walked straight at its corpse but is still {:.0f} yd away (map {}); giving up its body and coming back where it stands.",
+                    bot->GetName(), bot->GetDistance(corpse), bot->GetMapId());
+                BotMovement::ForceReleaseOwner(bot, MoveOwner::Corpse);
+                bot->ResurrectPlayer(0.5f, false);
+                bot->SpawnCorpseBones();
+                state.ghostProgressAnchor = false;
+                state.ghostMoveFailMs = 0;
+                state.ghostDurationMs = 0;
+                BotZoneProgression::RelocateBot(bot, true);
+                return;
+            }
 
             // Legs, not one path: a single path request fails ("no path") beyond some 250 yards, and a graveyard is
             // often farther than that from the body.
             NavStatus const nav = BotMovement::Navigate(bot, MoveOwner::Corpse, uint64(bot->GetGUID().GetCounter()) << 8 | 0xC0,
                 corpse->GetPositionX(), corpse->GetPositionY(), corpse->GetPositionZ(), CORPSE_RECLAIM_RADIUS * 0.8f, nullptr, /*allowMount=*/false);
-            if (nav == NavStatus::Moving)
+
+            // Navigate() returns Moving both while the ghost is on its way and while it is not moving at all yet: the
+            // first NoPath strike is retained for a retry 4 s later, and an attempt deferred by the work budget waits
+            // without issuing a leg. Resetting the no-progress timer on that status alone kept it at zero on every
+            // tick, so the straight-line and give-up recoveries below never ran and the ghost stayed dead until the
+            // 4-minute failsafe. Progress is the ghost's own movement, not the return code (a navigation leg may still
+            // be recorded as active after its generator stalled, so holding one is not progress either); a
+            // budget-deferred wait is not a refusal and is left out of the timer.
+            std::optional<MovementRequest> const request = BotMovement::GetRequestSnapshot(bot->GetGUID());
+            bool const heldForBudget = request && request->holdReason == NavHoldReason::WorkBudget;
+            float const dx = bot->GetPositionX() - state.ghostProgressX;
+            float const dy = bot->GetPositionY() - state.ghostProgressY;
+            float const dz = bot->GetPositionZ() - state.ghostProgressZ;
+            bool const moved = state.ghostProgressAnchor && (dx * dx + dy * dy + dz * dz) > GHOST_PROGRESS_EPSILON * GHOST_PROGRESS_EPSILON;
+            if (moved)
             {
+                state.ghostProgressX = bot->GetPositionX();
+                state.ghostProgressY = bot->GetPositionY();
+                state.ghostProgressZ = bot->GetPositionZ();
+                state.ghostProgressAnchor = true;
                 state.ghostMoveFailMs = 0;
             }
-            else if (state.ghostMoveFailMs += diff; state.ghostMoveFailMs > GHOST_STRAIGHT_AFTER_MS && bot->GetDistance(corpse) < GHOST_STRAIGHT_RANGE &&
+            else if (!heldForBudget)
+            {
+                if (!state.ghostProgressAnchor)
+                {
+                    state.ghostProgressX = bot->GetPositionX();
+                    state.ghostProgressY = bot->GetPositionY();
+                    state.ghostProgressZ = bot->GetPositionZ();
+                    state.ghostProgressAnchor = true;
+                }
+                state.ghostMoveFailMs += diff;
+            }
+
+            if (state.ghostMoveFailMs > GHOST_STRAIGHT_AFTER_MS && bot->GetDistance(corpse) < GHOST_STRAIGHT_RANGE &&
                 BotMovement::MoveTo(bot, MoveOwner::Corpse, corpse->GetPositionX(), corpse->GetPositionY(), corpse->GetPositionZ(), /*forceDestination=*/true).IsValid())
             {
                 // The mesh has no path to a body that lies close (in water, on a ledge, behind a fence): a ghost may as well walk there straight.
@@ -6209,6 +6264,7 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
                 BotMovement::ForceReleaseOwner(bot, MoveOwner::Corpse);
                 bot->ResurrectPlayer(0.5f, false);
                 bot->SpawnCorpseBones();
+                state.ghostProgressAnchor = false;
                 state.ghostMoveFailMs = 0;
                 state.ghostDurationMs = 0;
                 BotZoneProgression::RelocateBot(bot, true);
@@ -6808,6 +6864,7 @@ void Update(Player* bot, uint32 diff)
     }
     state.ghostDurationMs = 0;
     state.ghostMoveFailMs = 0;
+    state.ghostProgressAnchor = false;
     state.ghostHoldMs = 0;
     state.spiritReleaseFails = 0;
     state.deadStuckMs = 0;
