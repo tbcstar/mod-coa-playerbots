@@ -558,6 +558,40 @@ CoaBots.Dps.FollowOnly = 1
 CoaBots.Dps.FocusFire = 1
 CoaBots.Dps.FocusDwellMs = 1500
 
+#
+#    In the open world a party led by a real player used to stand still until the player picked a
+#    target: the bots only inherited a fight that was already going on. With auto-engage on, the
+#    party starts fights on its own. One bot is the initiator -- the tank if the party has one,
+#    otherwise the first damage/support bot in group order -- and picks the nearest suitable
+#    hostile creature within AutoEngageRadius (a mob the player currently has selected wins over
+#    that choice). The initiator attacks it and the rest of the party piles on through the normal
+#    focus-fire logic, so everyone ends up on the same target. The party holds the pull while
+#    someone is dead, in combat, resting, too far behind (more than 35 yd), below 70% health or
+#    below 60% mana. Dungeons, raids and battlegrounds are unchanged (AutoDungeon and the
+#    battleground AI keep their own pulling). Players, pets and player-owned units are never
+#    picked, mobs already fighting someone outside the party are skipped, and Stay / a manual
+#    takeover / resting never starts a fight.
+#
+#    CoaBots.Party.AutoEngage
+#        Description: 1 = a player-led party in the open world starts a fight on its own when
+#                     nobody has a target. 0 = old behaviour (only assist existing fights).
+#        Default:     1
+#
+#    CoaBots.Party.AutoEngageRadius
+#        Description: Yards from the initiating bot in which a hostile creature is chosen.
+#                     The player's selected target is accepted up to 40 yd.
+#        Default:     25
+#
+#    CoaBots.Party.AutoEngageCooldownMs
+#        Description: Minimum time in milliseconds between auto-engage scans of the initiating
+#                     bot (also waits this long after an unsuccessful scan).
+#        Default:     3000
+#
+
+CoaBots.Party.AutoEngage = 1
+CoaBots.Party.AutoEngageRadius = 25
+CoaBots.Party.AutoEngageCooldownMs = 3000
+
 ###################################################################################################
 # COMBAT INTELLIGENCE
 ###################################################################################################
