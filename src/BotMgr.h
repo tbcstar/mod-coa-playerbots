@@ -500,6 +500,11 @@ public:
     bool IsStaleBotOnlyParty(Group* group) const;
     void ReleaseStaleBotOnlyParty(Player* bot);
 
+    // Hard rule backstop: disband every normal group whose members are all companions. Called
+    // once a second from Update(), independent of CoaBots.Enable and Pool.ReleaseOnPartyEnd.
+    void SweepBotOnlyGroups();
+    uint32 _botOnlyGroupSweepTimer = 0;
+
     void ReleaseBotToPool(Player* bot, char const* reason);
 
     // ---------------------------------------------------------------------------------------------

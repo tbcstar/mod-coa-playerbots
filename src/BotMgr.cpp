@@ -44,6 +44,7 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Group.h"
+#include "GroupMgr.h"
 #include "GroupScript.h"
 #include "engine/GroupDirector.h"
 #include "Guild.h"
@@ -4365,9 +4366,62 @@ bool BotMgr::HasRealPlayerMember(Group* group) const
     return false;
 }
 
+void BotMgr::SweepBotOnlyGroups()
+{
+    std::vector<ObjectGuid::LowType> botOnlyGroups;
+    for (auto const& itr : sGroupMgr->GetGroupContainer())
+    {
+        Group* group = itr.second;
+        if (!group || group->isBGGroup() || group->isBFGroup() || group->isLFGGroup())
+            continue; // battleground/battlefield/dungeon-finder groups have their own lifecycle
+        if (group->GetMembersCount() == 0)
+            continue;
+
+        bool hasBot = false;
+        bool hasRealPlayer = false;
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        {
+            if (BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+                hasBot = true;
+            else
+            {
+                hasRealPlayer = true;
+                break;
+            }
+        }
+
+        // Only ever remove a group whose every member is a known companion account. An unknown
+        // account counts as a real player here, so a group we cannot classify is left alone.
+        if (hasBot && !hasRealPlayer)
+            botOnlyGroups.push_back(group->GetGUID().GetCounter());
+    }
+
+    for (ObjectGuid::LowType groupId : botOnlyGroups)
+    {
+        Group* group = sGroupMgr->GetGroupByGUID(groupId);
+        if (!group)
+            continue;
+        LOG_INFO("module.coa-playerbots", "BotMgr: disbanding bot-only group {} (leader {}, {} members) -- companions may not stay grouped without a real player.",
+                 groupId, group->GetLeaderGUID().GetCounter(), uint32(group->GetMembersCount()));
+        group->Disband();
+    }
+}
+
 void BotMgr::Update(uint32 diff)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::Manager);
+
+    // A party made of companions alone is never legitimate (see the GroupScript hard guard).
+    // Sweep the live group table once a second as the maintenance backstop: this catches groups
+    // loaded from the database at startup and anything that reached Group directly, and hands
+    // their companions back to the groupless idle pool.
+    _botOnlyGroupSweepTimer += diff;
+    if (_botOnlyGroupSweepTimer >= 1000)
+    {
+        _botOnlyGroupSweepTimer = 0;
+        SweepBotOnlyGroups();
+    }
+
     if (!BotsEnabled())
     {
         if (!_botSessions.empty() || !_pendingAutoLoginQueue.empty())
@@ -5008,7 +5062,59 @@ namespace
 class coa_bot_leaderless_group_script : public GroupScript
 {
 public:
-    coa_bot_leaderless_group_script() : GroupScript("coa_bot_leaderless_group_script", { GROUPHOOK_ON_REMOVE_MEMBER, GROUPHOOK_ON_DISBAND }) { }
+    coa_bot_leaderless_group_script() : GroupScript("coa_bot_leaderless_group_script", { GROUPHOOK_CAN_GROUP_CREATE, GROUPHOOK_CAN_GROUP_ADD_MEMBER, GROUPHOOK_ON_REMOVE_MEMBER, GROUPHOOK_ON_DISBAND }) { }
+
+    static bool IsBotCharacter(ObjectGuid guid)
+    {
+        return BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(guid));
+    }
+
+    static bool IsBotSessionPlayer(Player const* player)
+    {
+        return player && player->GetSession() && BotMgr::IsBotAccountId(player->GetSession()->GetAccountId());
+    }
+
+    static bool HasRealMember(Group const* group)
+    {
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (!IsBotCharacter(slot.guid))
+                return true;
+        return false;
+    }
+
+    // Hard rule: a party made of companions only may neither be created nor grown. A real player
+    // may still invite companions into their own party (the leader is real and already a member
+    // by the time companions are added), and LFG/quick-fill can still add them to a real player's
+    // group. Battleground/battlefield raids are the battle's own bookkeeping, not a player party.
+    bool CanGroupCreate(Group* group, Player* leader) override
+    {
+        if (!group || !leader)
+            return false;
+        if (group->isBGGroup() || group->isBFGroup())
+            return true;
+        if (!IsBotSessionPlayer(leader))
+            return true;
+
+        LOG_DEBUG("module.coa-playerbots", "GroupGuard: refused group creation led by companion '{}' -- a party cannot contain only companions.",
+                  leader->GetName());
+        return false;
+    }
+
+    bool CanGroupAddMember(Group* group, Player* member) override
+    {
+        if (!group || !member)
+            return false;
+        if (group->isBGGroup() || group->isBFGroup())
+            return true;
+        if (!IsBotSessionPlayer(member))
+            return true;
+        if (HasRealMember(group))
+            return true;
+
+        LOG_DEBUG("module.coa-playerbots", "GroupGuard: refused to add companion '{}' to group {} -- it has no real player.",
+                  member->GetName(), group->GetGUID().GetCounter());
+        return false;
+    }
 
     // A disbanded group's shared combat snapshot (interrupt assignments) would otherwise wait for the idle sweep.
     void OnDisband(Group* group) override
@@ -5027,7 +5133,7 @@ public:
         // A disbanded party leaves its bots with nothing to do: hand each one back to the available
         // pool, so the next group that asks for a companion gets a bot standing in the world again.
         for (Group::MemberSlot const& slot : group->GetMemberSlots())
-            if (BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+            if (IsBotCharacter(slot.guid))
                 sBotMgr->QueueBotGroupLeave(slot.guid);
     }
 
@@ -5050,11 +5156,11 @@ public:
         // BotBattlegroundFill's pool script (not a player's leave) is what frees their companions.
         if (group->isBGGroup() || group->isBFGroup())
             return;
-        if (BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(guid)))
+        if (IsBotCharacter(guid))
             return; // a bot leaving on its own isn't a reason for the rest to bail too
 
         for (Group::MemberSlot const& slot : group->GetMemberSlots())
-            if (!BotMgr::IsBotAccountId(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+            if (!IsBotCharacter(slot.guid))
                 return; // another real player is still here -- bots still have someone to follow
 
         for (Group::MemberSlot const& slot : group->GetMemberSlots())

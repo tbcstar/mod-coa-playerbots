@@ -165,11 +165,18 @@ namespace
         if (!leader || members.size() < 2)
             return 0;
 
+        bool hasRealPlayer = false;
         for (Player* m : members)
         {
+            if (IsRealPlayer(m))
+                hasRealPlayer = true;
             if (!m || m->GetGroup() != nullptr)
                 return 0;
         }
+        // Hard rule: no party made of companions only, even if a future encounter tries to build
+        // one for real players and companions together.
+        if (!hasRealPlayer)
+            return 0;
 
         Group* group = new Group();
         if (!group->Create(leader))
@@ -1255,6 +1262,19 @@ namespace
             return false;
         }
 
+        // Hard rule: companions may not form a party of their own. Caravan and
+        // RivalAdventuringParty draw every member from the companion pool, so their temporary
+        // group could never contain a real player. They do not run without that group, so skip
+        // the encounter entirely instead of spawning an ungrouped or bot-only version.
+        if (type == EncounterType::Caravan || type == EncounterType::RivalAdventuringParty)
+        {
+            outReason = Acore::StringFormat("{} skipped: companions may not form a bot-only party",
+                type == EncounterType::Caravan ? "Caravan" : "RivalAdventuringParty");
+            if (_debugLogging || bypassBudgetAndCooldown)
+                LOG_INFO("module.coa-playerbots.world", "{}", outReason);
+            return false;
+        }
+
         uint32 mapId = anchorUnit->GetMapId();
         ObjectGuid optionalPlayerGuid = IsRealPlayer(anchorUnit) ? anchorUnit->GetGUID() : ObjectGuid::Empty;
 
@@ -1765,6 +1785,13 @@ namespace
             }
 
             inst.temporaryGroupLowGuid = CreateTemporaryEncounterGroup(leader, selectedParty);
+            if (inst.temporaryGroupLowGuid == 0)
+            {
+                outReason = Acore::StringFormat("{} build failed: its temporary party could not be created", buildLabel);
+                if (_debugLogging || bypassBudgetAndCooldown)
+                    LOG_INFO("module.coa-playerbots.world", "{}", outReason);
+                return false;
+            }
             std::string leadName = leader->GetName();
             uint8 leadLvl = leader->GetLevel();
             uint32 tempGrp = inst.temporaryGroupLowGuid;

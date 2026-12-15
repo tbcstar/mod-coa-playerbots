@@ -1,6 +1,7 @@
 #include "engine/BotDebugLog.h"
 #include "WorldParties.h"
 #include "BotAI.h"
+#include "BotMgr.h"
 #include "CellImpl.h"
 #include "DatabaseEnv.h"
 #include "GridNotifiers.h"
@@ -234,6 +235,13 @@ namespace WorldParties
     {
         WorldBrainConfig const& cfg = WorldBrainSettings::Get();
         if (!cfg.temporaryParties || sToCloud9Sidecar->ClusterModeEnabled())
+            return;
+
+        // Hard rule: companions never form a party of their own. This routine only ever gathers
+        // bots -- they are the only actors with a BrainState -- so a temporary party it built
+        // would contain no real player. Skip before any selection work: the idle companions stay
+        // in the available pool for a real player to invite or for quick-fill.
+        if (!leader || !leader->GetSession() || BotMgr::IsBotAccountId(leader->GetSession()->GetAccountId()))
             return;
 
         uint32 now = NowMs();

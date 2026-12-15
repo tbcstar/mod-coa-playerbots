@@ -577,7 +577,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
                 old->Disband();
             }
         Group* group = new Group();
-        if (!group->Create(leader)) { delete group; throw std::runtime_error("cannot create group"); }
+        if (!group->Create(leader)) { delete group; throw std::runtime_error("cannot create group: companions may not form a bot-only group"); }
         sGroupMgr->AddGroup(group);
         for (Player* m : members)
             if (!group->AddMember(m)) throw std::runtime_error("cannot add " + m->GetName());
@@ -1074,7 +1074,7 @@ void Command(ChatHandler* h, std::string const& args)
         if (scenario.group && !bot->GetGroup())
         {
             Group* group = new Group();
-            if (!group->Create(bot)) { delete group; throw std::runtime_error("Cannot create training party"); }
+            if (!group->Create(bot)) { delete group; throw std::runtime_error("Cannot create training party: companions may not form a bot-only group"); }
             sGroupMgr->AddGroup(group);
             ptr->createdGroup = true;
             for (ObjectGuid memberGuid : configuredParty)
