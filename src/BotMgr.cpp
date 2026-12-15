@@ -1149,6 +1149,12 @@ void BotMgr::FinishPendingTeleport(WorldSession* session)
         bot->UpdatePosition(bot->GetPositionX(), bot->GetPositionY(), z, bot->GetOrientation());
     }
 
+    // A landing resets manual ownership. A Follow/Stay armed on the map the bot came from, or in
+    // the life before a death, must not survive the summon: before this, a Stay-armed bot was
+    // teleported to its commander and then simply stood there, because BotAI::ResumeFollowingLeader
+    // cancelled -- on the very next tick -- the follow this landing had just issued.
+    BotAI::ClearManualTakeover(bot->GetGUID(), "summoned to its commander");
+
     // Start following only once the teleport has actually landed -- doing this
     // before the ack would give MoveFollow a stale/pre-teleport position to work from.
     if (Group* group = bot->GetGroup())

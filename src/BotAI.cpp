@@ -3699,6 +3699,13 @@ void ResumeFollowingLeader(Player* bot, BotAIState& state)
     // live bug report: a bot already mid-follow when Stay was issued kept walking after the
     // leader regardless, because this branch used to just return without stopping the
     // already-running follow generator -- explicitly clear it now.
+    // Stay stays in force until the player issues another manual verb, but it must not outlive the
+    // life or the map it was issued in: a Follow/Stay armed before a death kept deciding what the
+    // revived bot did (it stood still at its leader for good), and the same state made a landing
+    // summon cancel -- on the very next tick -- the follow that landing had just issued. Both
+    // boundaries clear the manual state now (BotAI's revive block and
+    // BotMgr::FinishPendingTeleport), so this branch only has to honour a Stay that is still this
+    // bot's current command.
     if (state.manualCommand == BotManualCommand::Stay)
     {
         ClearActiveFollow(bot);
@@ -6998,6 +7005,20 @@ void Update(Player* bot, uint32 diff)
         state.recoverAfterDeath = true;
         state.recoverAfterDeathMs = 0;
         BotMovement::ForceReleaseOwner(bot, MoveOwner::Corpse);
+
+        // A new life starts with a clean slate. The manual window, the manual command and any
+        // locomotion claim from the life that just ended must not decide what the revived bot
+        // does: a bot that died with an addon Follow/Stay armed used to keep that state across
+        // the rez, stand still and ignore its leader (confirmed live -- 复活后站着不动).
+        state.manualTakeoverUntilMs = 0;
+        state.manualFollowCommander = ObjectGuid::Empty;
+        state.manualCommand = BotManualCommand::None;
+        state.pullTargetGuid = ObjectGuid::Empty;
+        state.nextFollowCheckAtMs = 0;
+        state.followWaitingReaction = false;
+        state.followReactionDelayMs = 0;
+        BotMovement::ResetClaim(bot);
+
         Player* lead = bot->GetGroup() ? ObjectAccessor::FindPlayer(bot->GetGroup()->GetLeaderGUID()) : nullptr;
         LOG_INFO(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotAI: bot '{}' is alive again on map {} at ({:.0f} {:.0f} {:.0f}), {:.0f} yd from its leader.",
             bot->GetName(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
@@ -7655,6 +7676,31 @@ void StopAttack(ObjectGuid botGuid)
         // Forget the combat bookkeeping so the loot/grind layers do not chase the old fight.
         state.lastCombatTargetGuid = ObjectGuid::Empty;
         state.hasGrindAnchor = false;
+    }
+}
+
+void ClearManualTakeover(ObjectGuid botGuid, char const* reason)
+{
+    BotAIState& state = states[botGuid];
+    if (state.manualTakeoverUntilMs == 0 && state.manualCommand == BotManualCommand::None &&
+        state.manualFollowCommander.IsEmpty())
+        return;
+
+    Player* bot = ObjectAccessor::FindPlayer(botGuid);
+    if (bot)
+        LOG_DEBUG(BotAI::BotDebugLog::LoggerName(botGuid), "BotAI: manual takeover of '{}' cleared ({}); was command {} on commander {}.",
+            bot->GetName(), reason, uint32(state.manualCommand), state.manualFollowCommander.GetCounter());
+
+    state.manualTakeoverUntilMs = 0;
+    state.manualFollowCommander = ObjectGuid::Empty;
+    state.manualCommand = BotManualCommand::None;
+    state.pullTargetGuid = ObjectGuid::Empty;
+    state.nextFollowCheckAtMs = 0;
+
+    if (bot)
+    {
+        BotMovement::ForceStopOwner(bot, MoveOwner::Manual);
+        BotMovement::ResetClaim(bot);
     }
 }
 

@@ -1962,6 +1962,42 @@ namespace BotMovement
         ForceStopOwner(bot, owner);
     }
 
+    void ResetClaim(Player* bot)
+    {
+        if (!bot)
+            return;
+
+        std::lock_guard<std::mutex> dispatchLock(LocomotionStateStore::GetDispatchGate(bot->GetGUID()));
+        LocomotionShard& shard = LocomotionStateStore::GetShard(bot->GetGUID());
+        std::lock_guard<std::mutex> lock(shard.mutex);
+
+        shard.requests.erase(bot->GetGUID());
+
+        auto itr = shard.locomotion.find(bot->GetGUID());
+        if (itr == shard.locomotion.end())
+            return;
+
+        BotLocomotionRecord& rec = itr->second;
+        if (rec.owner == MoveOwner::None && rec.mode == MoveMode::Idle && rec.state == LocomotionState::Idle)
+            return;
+
+        RecordTransitionLocked(shard, bot->GetGUID(), rec.state, LocomotionState::Idle, rec.owner, MoveMode::Idle,
+            "ClaimReset", bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), NowMs());
+
+        rec.owner = MoveOwner::None;
+        rec.state = LocomotionState::Idle;
+        rec.mode = MoveMode::Idle;
+        rec.targetGuid = ObjectGuid::Empty;
+        rec.targetDist = 0.0f;
+        rec.targetAngle = 0.0f;
+        rec.chaseMinRange = 0.0f;
+        rec.chaseMaxRange = 0.0f;
+        rec.chaseAngle = 0.0f;
+        rec.issuedAtMs = 0;
+        rec.holdUntilMs = 0;
+        rec.lastUpdateMs = NowMs();
+    }
+
     // =========================================================================
     // Centralized Mount Controller Implementation
     // =========================================================================

@@ -93,6 +93,13 @@ namespace BotMovement
     void ForceStopOwner(Player* bot, MoveOwner owner);
     void ForceReleaseOwner(Player* bot, MoveOwner owner);
 
+    // Drops the bot's locomotion claim outright, whoever holds it. A revive or a summon landing
+    // resets the bot's circumstances, and an owner claimed in the life or map the bot just left
+    // must not outrank -- and so silently reject -- the follow the revive or summon issues
+    // (MoveOwner::Manual is 115, Travel is 50 in LocomotionArbiter::CanClaim). Does not touch the
+    // motion generator; the next Follow/Point call clears it through its own dispatch path.
+    void ResetClaim(Player* bot);
+
     // =========================================================================
     // Centralized Mount Controller
     // =========================================================================

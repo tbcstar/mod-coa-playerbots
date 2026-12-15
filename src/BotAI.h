@@ -159,6 +159,13 @@ namespace BotAI
     // (falls back to normal follow/idle behavior next tick).
     void StopAttack(ObjectGuid botGuid);
 
+    // Drops the addon's manual ownership of a bot -- the takeover window, the followed commander
+    // and the manual command -- and releases the locomotion claim it may still hold. Called when
+    // the bot's circumstances reset under it (it revived, or a summon landed it next to its
+    // commander), so a manual Follow/Stay armed in a previous life or on the map the bot just
+    // left cannot keep deciding what it does afterwards.
+    void ClearManualTakeover(ObjectGuid botGuid, char const* reason);
+
     // Fully disables BotAI::Update() for this guid while suspended -- for any other system
     // that spawns a session through BotMgr (any spawned Player becomes a tracked bot session,
     // subject to this file's own combat AI every tick) but needs sole control of that Player
