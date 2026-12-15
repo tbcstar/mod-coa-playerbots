@@ -351,6 +351,10 @@ void MailCraftedItem(Player* sender, ObjectGuid::LowType receiverCharLowGuid, It
 {
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
+    // The item leaves the inventory here and the sender's character row is written at the end of
+    // this transaction, so lock that row first (see Player::SaveCharacterRowBeforeInventory).
+    sender->SaveCharacterRowBeforeInventory(trans);
+
     sender->MoveItemFromInventory(item->GetBagSlot(), item->GetSlot(), true);
     item->DeleteFromInventoryDB(trans);
     if (item->GetState() == ITEM_UNCHANGED)

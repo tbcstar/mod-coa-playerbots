@@ -526,6 +526,9 @@ namespace
         ah->itemCount = listed->GetCount();
 
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        // A listed item can leave the inventory inside this transaction while the character row is
+        // only written at its end, so lock the character row first (see SaveCharacterRowBeforeInventory).
+        bot->SaveCharacterRowBeforeInventory(trans);
         sAuctionMgr->AddAItem(listed);
         house->AddAuction(ah);
         if (listed == item)

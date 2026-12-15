@@ -307,8 +307,10 @@ bool PreserveSlot(Player* bot, uint8 slot)
     else
     {
         CharacterDatabaseTransaction transaction = CharacterDatabase.BeginTransaction();
-        // The trailing SaveToDB writes the `characters` row before its inventory rows, the same
-        // order every other save takes, so this branch keeps the lock order the deadlock fix set.
+        // The inventory row is deleted here, but the character row is only written by the trailing
+        // SaveToDB, so lock the character row first; the opposite order deadlocks against a
+        // concurrent SaveToDB of the same character (see SaveCharacterRowBeforeInventory).
+        bot->SaveCharacterRowBeforeInventory(transaction);
         bot->MoveItemFromInventory(INVENTORY_SLOT_BAG_0, slot, true);
         item->DeleteFromInventoryDB(transaction);
         if (item->GetState() == ITEM_UNCHANGED)
