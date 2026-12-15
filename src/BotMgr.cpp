@@ -822,6 +822,28 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
         return;
     }
 
+    // Structural class guard, not a configuration promise: the exclusion list can change after the
+    // roster was built (the class16 clean-up runs after the exclusion was switched on), and every
+    // spawn path -- `.botcmd spawnbot`, the offline branch of `freshen`, invite helpers, dungeon and
+    // battleground fill -- funnels through this method. Refusing here means an excluded class can
+    // never be driven as a companion, whichever caller asked for it.
+    uint8 spawnClass = 0;
+    if (CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(playerGuid))
+        spawnClass = entry->Class;
+    else if (QueryResult classRow = CharacterDatabase.Query("SELECT class FROM characters WHERE guid = {}", charLowGuid))
+        spawnClass = classRow->Fetch()[0].Get<uint8>();
+
+    if (spawnClass && BotSpawn::IsClassExcluded(spawnClass))
+    {
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr: refused to spawn character {} as a companion: class {} is excluded from the companion pool.",
+            charLowGuid, uint32(spawnClass));
+        if (handler)
+            handler->PSendSysMessage("BotMgr: character guid {} is class {}, which is excluded from the companion "
+                                     "pool; refusing to spawn it.", charLowGuid, uint32(spawnClass));
+        return;
+    }
+
     // Structural guard, not a configuration promise: every spawn path funnels through this
     // method, so a character is only ever driven as a companion when its account is explicitly
     // registered as a companion account. A real player's account that happens to match the

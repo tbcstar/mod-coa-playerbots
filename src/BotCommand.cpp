@@ -26,6 +26,8 @@
 #include "BotRoleSwitch.h"
 #include "ClassSpecRoles.h"
 #include "DatabaseEnv.h"
+#include <algorithm>
+#include <cctype>
 #include <map>
 #include "Chat.h"
 #include "CellImpl.h"
@@ -1242,9 +1244,20 @@ public:
     }
 
     // Removes every companion whose class is excluded from the pool: it leaves any party it is in,
-    // logs out, and its roster row is deleted. Idempotent -- a second run reports zero on all counts.
-    static bool HandleBotPurgeExcludedCommand(ChatHandler* handler)
+    // logs out, and its roster row is deleted. With the optional `delete` argument the character row
+    // itself is hard-deleted as well (the same full wipe `purgeall` uses). Idempotent -- a second run
+    // reports zero on all counts.
+    static bool HandleBotPurgeExcludedCommand(ChatHandler* handler, Optional<std::string> mode)
     {
+        std::string modeValue;
+        if (mode)
+        {
+            modeValue = *mode;
+            std::transform(modeValue.begin(), modeValue.end(), modeValue.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        }
+        bool const deleteCharacters = modeValue == "delete";
+
         std::unordered_set<uint8> const excludedClasses = BotClassPool::Merge(
             sConfigMgr->GetOption<std::string>("AiPlayerbot.ExcludedBotClasses", ""),
             sConfigMgr->GetOption<std::string>("CoaBots.ExcludedBotClasses", ""));
@@ -1256,7 +1269,7 @@ public:
         }
 
         QueryResult result = CharacterDatabase.Query(
-            "SELECT c.guid FROM characters c WHERE c.class IN ({}) AND c.account IN (SELECT accountId FROM coa_bot_accounts) ORDER BY c.guid",
+            "SELECT c.guid, c.account FROM characters c WHERE c.class IN ({}) AND c.account IN (SELECT accountId FROM coa_bot_accounts) ORDER BY c.guid",
             excludedSql);
         if (!result)
         {
@@ -1264,16 +1277,18 @@ public:
             return true;
         }
 
-        std::vector<ObjectGuid::LowType> guids;
+        std::vector<std::pair<ObjectGuid::LowType, uint32>> characters;
         do
         {
-            guids.push_back(result->Fetch()[0].Get<uint32>());
+            Field* fields = result->Fetch();
+            characters.emplace_back(fields[0].Get<uint32>(), fields[1].Get<uint32>());
         } while (result->NextRow());
 
         uint32 leftParties = 0;
         uint32 loggedOut = 0;
-        for (ObjectGuid::LowType guid : guids)
+        for (auto const& [guid, accountId] : characters)
         {
+            (void)accountId;
             Player* bot = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(guid));
             if (!bot)
                 continue;
@@ -1288,9 +1303,25 @@ public:
 
         CharacterDatabase.Execute("DELETE r FROM coa_bot_role r JOIN characters c ON c.guid = r.guid WHERE c.class IN ({})", excludedSql);
 
-        handler->PSendSysMessage("purgeexcluded: class {} -- {} companion(s) found, {} left their party, {} logged out, roster rows deleted.",
-            excludedSql, guids.size(), leftParties, loggedOut);
-        handler->SendSysMessage("purgeexcluded: characters stay on disk (not deleted); run it again to confirm it is a no-op.");
+        // `purgeexcluded delete` also removes the character rows. A roster-only purge leaves the
+        // excluded characters on disk (still spawnable by guid before the SpawnBot class guard),
+        // so the full wipe is an explicit second step, not the default.
+        uint32 deletedCharacters = 0;
+        if (deleteCharacters)
+        {
+            for (auto const& [guid, accountId] : characters)
+            {
+                // Same hard delete purgeall uses: deleteFinally=true, no recycle-bin row for a bot.
+                Player::DeleteFromDB(guid, accountId, true, true);
+                ++deletedCharacters;
+            }
+        }
+
+        handler->PSendSysMessage("purgeexcluded: class {} -- {} companion(s) found, {} left their party, {} logged out, "
+                                 "roster rows deleted, {} character(s) deleted.",
+            excludedSql, characters.size(), leftParties, loggedOut, deletedCharacters);
+        if (!deleteCharacters)
+            handler->SendSysMessage("purgeexcluded: characters stay on disk; run 'purgeexcluded delete' to remove them too.");
         return true;
     }
 
