@@ -672,6 +672,11 @@ function ShowSpecSubmenu(anchorButton, botGuidLow, role)
             SendBotCommand("LEARNSPEC", botGuidLow, s.specId)
             specMenu:Hide()
             if popupMenu then popupMenu:Hide() end
+            -- The server just changed this bot's active spec: drop the one-shot guard and
+            -- re-request GETROLES so the role button's current-spec label reflects the new
+            -- spec right away instead of showing the pre-switch spec until a /reload.
+            rolesRequested[botGuidLow] = nil
+            RequestRoles(botGuidLow)
         end)
         btn:Show()
     end

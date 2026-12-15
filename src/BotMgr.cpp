@@ -3242,10 +3242,15 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
     Player* bot = session ? session->GetPlayer() : nullptr;
     if (!bot)
     {
+        LOG_INFO("module.coa-playerbots", "BotMgr: LearnSpecialization requested spec {} for guid {}, but there is no active bot session -- dropped.",
+            specId, charLowGuid);
         if (handler)
             handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
         return;
     }
+    LOG_INFO("module.coa-playerbots", "BotMgr: LearnSpecialization guid {} bot '{}' class {} level {} ruleset {} requested spec {} (active spec setting {}).",
+        charLowGuid, bot->GetName(), uint32(bot->getClass()), uint32(bot->GetLevel()),
+        uint32(BotAI::GetBotRuleset(bot)), specId, bot->GetPlayerSetting("core.ascension_active_spec", 0).value);
 
     // A Warcraft Reborn class has no CoA specialization to switch: its spec is a talent tree of the free-pick catalog. Setting the
     // spec number and spending the points on that spec's build is the whole switch; the respec of the old build costs gold per
@@ -3256,6 +3261,8 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
         uint32 const maxSpecs = (classId == CLASS_SHAMAN || classId == CLASS_WARLOCK || classId == CLASS_DRUID) ? 4 : 3;
         if (specId < 1 || specId > maxSpecs)
         {
+            LOG_INFO("module.coa-playerbots", "BotMgr: LearnSpecialization rejected Reborn spec {} for bot '{}' (class {}, valid 1-{}).",
+                specId, bot->GetName(), uint32(classId), maxSpecs);
             if (handler)
                 handler->PSendSysMessage("BotMgr: 专精 {} 对机器人“{}”无效（职业 {}，可用专精 1-{}）。",
                     specId, bot->GetName(), uint32(classId), maxSpecs);
@@ -3354,9 +3361,12 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
 
     if (handler)
         handler->PSendSysMessage("BotMgr: 机器人“{}”为专精 {}“{}”投入了 {} 点天赋（跳过 {} 点，受点数预算或其他限制），判定职业定位为{}。",
-            bot->GetName(), learned, skipped, specId, specName ? specName : "未知", RoleToChineseName(autoRole));
+            bot->GetName(), specId, specName ? specName : "未知", learned, skipped, RoleToChineseName(autoRole));
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' (class {}) spent {} talent(s), skipped {}, for spec {} '{}' (role: {}).",
         bot->GetName(), uint32(bot->getClass()), learned, skipped, specId, specName ? specName : "unknown", roleStr);
+    LOG_INFO("module.coa-playerbots", "BotMgr: LearnSpecialization finished for bot '{}' (class {}): requested spec {} '{}', active spec setting now {}, learned {}, skipped {}.",
+        bot->GetName(), uint32(bot->getClass()), specId, specName ? specName : "unknown",
+        bot->GetPlayerSetting("core.ascension_active_spec", 0).value, learned, skipped);
 }
 
 void BotMgr::QuickFillGroup(Player* commander, ChatHandler* handler)

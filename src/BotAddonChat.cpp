@@ -729,9 +729,30 @@ void HandleCoaBotMessage(Player* commander, std::string const& body)
     else if (verb == "STOPATTACK")
         BotAI::StopAttack(bot->GetGUID());
     else if (verb == "SETROLE" && parts.size() >= 3)
-        sBotMgr->SetRole(botGuidLow, parts[2], nullptr);
+    {
+        LOG_INFO("module.coa-playerbots", "BotAddonChat: '{}' -> bot '{}' (class {}) SETROLE '{}'.",
+            commander->GetName(), bot->GetName(), uint32(bot->getClass()), parts[2]);
+        // A real handler (same pattern as QUICKFILL above) so the player sees why a role pick was
+        // refused, or that it was applied, instead of the menu closing with no reaction at all.
+        ChatHandler handler(commander->GetSession());
+        sBotMgr->SetRole(botGuidLow, parts[2], &handler);
+    }
     else if (verb == "LEARNSPEC" && parts.size() >= 3)
-        sBotMgr->LearnSpecialization(botGuidLow, std::strtoul(parts[2].c_str(), nullptr, 10), nullptr);
+    {
+        uint32 requestedSpec = std::strtoul(parts[2].c_str(), nullptr, 10);
+        LOG_INFO("module.coa-playerbots", "BotAddonChat: '{}' -> bot '{}' (class {}, active spec {}) LEARNSPEC {}.",
+            commander->GetName(), bot->GetName(), uint32(bot->getClass()),
+            bot->GetPlayerSetting("core.ascension_active_spec", 0).value, requestedSpec);
+        // Report the outcome (invalid spec / rejected switch / talents learned) back to the player.
+        // Before this the handler was nullptr, so a refused LEARNSPEC looked exactly like a no-op.
+        ChatHandler handler(commander->GetSession());
+        sBotMgr->LearnSpecialization(botGuidLow, requestedSpec, &handler);
+    }
+    else if (verb == "LEARNSPEC")
+    {
+        LOG_INFO("module.coa-playerbots", "BotAddonChat: '{}' -> bot '{}' sent malformed LEARNSPEC '{}' -- dropped.",
+            commander->GetName(), bot->GetName(), body);
+    }
     else if (verb == "GETROLES")
     {
         // Query, not a command: lets the addon grey out role buttons a bot's class can never
