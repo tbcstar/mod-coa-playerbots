@@ -1647,7 +1647,7 @@ void BotMgr::AcceptInvite(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!bot->GetGroupInvite())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no pending group invite 閳?invite it first from a real client.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' has no pending group invite -- invite it first from a real client."), bot->GetName());
         return;
     }
 
@@ -1686,7 +1686,7 @@ void BotMgr::AcceptGuildInvite(ObjectGuid::LowType charLowGuid, ChatHandler* han
     if (!bot->GetGuildIdInvited())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no pending guild invite 閳?invite it first.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' has no pending guild invite -- invite it first."), bot->GetName());
         return;
     }
 

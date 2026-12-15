@@ -121,6 +121,8 @@ namespace
             {"BotMgr: bot '{}' is already dead.", "BotMgr: 机器人 '{}' 已经死亡。"},
             {"BotMgr: bot '{}' is already in a battleground.", "BotMgr: 机器人 '{}' 已在战场中。"},
             {"BotMgr: bot '{}' is already in a guild (id {}, '{}').", "BotMgr: 机器人 '{}' 已在公会中（id {}，'{}'）。"},
+            {"BotMgr: bot '{}' has no pending group invite -- invite it first from a real client.", "BotMgr: 机器人 '{}' 没有待处理的组队邀请——请先由真实客户端邀请它。"},
+            {"BotMgr: bot '{}' has no pending guild invite -- invite it first.", "BotMgr: 机器人 '{}' 没有待处理的公会邀请——请先邀请它。"},
             {"BotMgr: bot '{}' is already in guild '{}' (id {}).", "BotMgr: 机器人 '{}' 已在公会 '{}' 中（id {}）。"},
             {"BotMgr: bot '{}' is not in a guild.", "BotMgr: 机器人 '{}' 不在任何公会中。"},
             {"BotMgr: bot '{}' is now attacking '{}' (Attack() returned {}).", "BotMgr: 机器人 '{}' 正在攻击 '{}'（Attack() 返回 {}）。"},

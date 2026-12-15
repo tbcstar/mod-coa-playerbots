@@ -22,7 +22,7 @@ Other player-facing paths:
   and exception text (`e.what()`), and server log output. English source literals remain in
   `BotStrings.cpp` as lookup keys and in `BotEconomy::GetStockLines`.
 
-Total wrapped player-facing literals with a Chinese translation: **366** (in 10 files).
+Total wrapped player-facing literals with a Chinese translation: **368** (in 10 files).
 
 | File | Line | English source | Chinese output |
 |---|---:|---|---|
@@ -228,10 +228,12 @@ Total wrapped player-facing literals with a Chinese translation: **366** (in 10 
 | `BotMgr.cpp` | 974 | `BotMgr: login query issued for guid {}, watch the server log for the result.` | `BotMgr: 已为 guid {} 发出登录查询，结果请查看服务器日志。` |
 | `BotMgr.cpp` | 1635 | `BotMgr: no active bot session for guid {} (spawn it first).` | `BotMgr: guid {} 没有活跃的机器人会话（请先生成）。` |
 | `BotMgr.cpp` | 1643 | `BotMgr: bot session for guid {} has no Player yet (login still pending?).` | `BotMgr: guid {} 的机器人会话尚无 Player（登录仍未完成？）。` |
+| `BotMgr.cpp` | 1650 | `BotMgr: bot '{}' has no pending group invite -- invite it first from a real client.` | `BotMgr: 机器人 '{}' 没有待处理的组队邀请——请先由真实客户端邀请它。` |
 | `BotMgr.cpp` | 1657 | `BotMgr: accept-invite issued for bot '{}', check .group list to confirm.` | `BotMgr: 已为机器人 '{}' 发出接受邀请指令，可用 .group list 确认。` |
 | `BotMgr.cpp` | 1666 | `BotMgr: no active bot session for guid {} (spawn it first).` | `BotMgr: guid {} 没有活跃的机器人会话（请先生成）。` |
 | `BotMgr.cpp` | 1674 | `BotMgr: bot session for guid {} has no Player yet (login still pending?).` | `BotMgr: guid {} 的机器人会话尚无 Player（登录仍未完成？）。` |
 | `BotMgr.cpp` | 1681 | `BotMgr: bot '{}' is already in a guild (id {}, '{}').` | `BotMgr: 机器人 '{}' 已在公会中（id {}，'{}'）。` |
+| `BotMgr.cpp` | 1689 | `BotMgr: bot '{}' has no pending guild invite -- invite it first.` | `BotMgr: 机器人 '{}' 没有待处理的公会邀请——请先邀请它。` |
 | `BotMgr.cpp` | 1698 | `BotMgr: accept-guild-invite succeeded for bot '{}', joined guild '{}' (id {}).` | `BotMgr: 机器人 '{}' 已接受公会邀请，加入公会 '{}'（id {}）。` |
 | `BotMgr.cpp` | 1701 | `BotMgr: accept-guild-invite failed for bot '{}'.` | `BotMgr: 机器人 '{}' 接受公会邀请失败。` |
 | `BotMgr.cpp` | 1711 | `BotMgr: no active bot session for guid {} (spawn it first).` | `BotMgr: guid {} 没有活跃的机器人会话（请先生成）。` |
