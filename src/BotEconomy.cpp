@@ -1,4 +1,5 @@
 #include "training/TrainingArenaManager.h"
+#include "BotStrings.h"
 #include "BotGear.h"
 #include "BotEconomy.h"
 #include "Map.h"
@@ -1231,7 +1232,7 @@ namespace BotEconomy
         if (!proto || proto->Class != ITEM_CLASS_TRADE_GOODS)
         {
             if (handler)
-                handler->SendSysMessage("Limits can be set for resources (trade goods) only.");
+                handler->SendSysMessage(BotStrings::Tr("Limits can be set for resources (trade goods) only."));
             return;
         }
         if (keep < 0)
@@ -1239,7 +1240,7 @@ namespace BotEconomy
             g_stockLimits[guildId].erase(itemEntry);
             CharacterDatabase.Execute(Acore::StringFormat("DELETE FROM mod_coa_bot_stock_limits WHERE guild_id = {} AND item_entry = {}", guildId, itemEntry));
             if (handler)
-                handler->PSendSysMessage("Limit of {} removed.", proto->Name1);
+                handler->PSendSysMessage(BotStrings::Tr("Limit of {} removed."), proto->Name1);
             return;
         }
         uint32 const value = uint32(std::min<int64>(keep, 1000000));
@@ -1247,7 +1248,7 @@ namespace BotEconomy
         g_stockBlockedUntil.erase((uint64(guildId) << 32) | itemEntry);
         CharacterDatabase.Execute(Acore::StringFormat("REPLACE INTO mod_coa_bot_stock_limits (guild_id, item_entry, keep_count) VALUES ({}, {}, {})", guildId, itemEntry, value));
         if (handler)
-            handler->PSendSysMessage("The guild bank keeps {} of {}; the surplus is sold by the bots.", value, proto->Name1);
+            handler->PSendSysMessage(BotStrings::Tr("The guild bank keeps {} of {}; the surplus is sold by the bots."), value, proto->Name1);
     }
 
     void ProcessGoldOrders()
@@ -1298,7 +1299,7 @@ namespace BotEconomy
         auto say = [&](std::string const& text)
         {
             if (handler)
-                handler->SendSysMessage(text);
+                handler->SendSysMessage(BotStrings::Tr(text));
         };
         if (!guildId)
         {
@@ -1322,7 +1323,7 @@ namespace BotEconomy
                     mine.push_back(guid);
             for (ObjectGuid const& guid : mine)
                 DeleteGoldOrder(guid);
-            say(Acore::StringFormat("Cancelled {} gold order(s).", mine.size()));
+            say(Acore::StringFormat(BotStrings::Tr("Cancelled {} gold order(s)."), mine.size()));
             return;
         }
 
@@ -1349,7 +1350,7 @@ namespace BotEconomy
         order.targetCopper = uint64(std::min<uint32>(goldAmount, 100000)) * 10000;
         g_goldOrders[chosen->GetGUID()] = order;
         SaveGoldOrder(chosen->GetGUID(), order);
-        say(Acore::StringFormat("{} will earn {} for the guild.", chosen->GetName(), Money(order.targetCopper)));
+        say(Acore::StringFormat(BotStrings::Tr("{} will earn {} for the guild."), chosen->GetName(), Money(order.targetCopper)));
     }
 
     std::string GoldOrderTask(Player* bot)
@@ -1548,14 +1549,14 @@ namespace BotEconomy
 
         if (sub == "status")
         {
-            handler->PSendSysMessage("Economy: {}, {}. Looked at {} bots, {} with something to sell; journal rows written: {}.",
-                g_settings.enable ? "on" : "off - set CoaBots.Economy.Enable = 1", g_settings.dryRun ? "plan only (CoaBots.Economy.DryRun = 1)" : "bots trade for real",
+            handler->PSendSysMessage(BotStrings::Tr("Economy: {}, {}. Looked at {} bots, {} with something to sell; journal rows written: {}."),
+                g_settings.enable ? "开启" : "关闭（请设置 CoaBots.Economy.Enable = 1）", g_settings.dryRun ? "仅计划（CoaBots.Economy.DryRun = 1）" : "机器人真实交易",
                 g_totals.botsScanned, g_totals.botsWithSales, g_totals.journalRows);
-            handler->PSendSysMessage("Stock: {} guild(s) with limits, {} surplus run(s) now.", g_stockLimits.size(), g_stockRuns.size());
-            handler->PSendSysMessage("Trips: {} bots on their way, {} waiting; trips made {}; listed {} auction(s); {} vendor sale(s); earned {}, paid to guilds {}; no auctioneer on the map: {}; gave up: {}.",
+            handler->PSendSysMessage(BotStrings::Tr("Stock: {} guild(s) with limits, {} surplus run(s) now."), g_stockLimits.size(), g_stockRuns.size());
+            handler->PSendSysMessage(BotStrings::Tr("Trips: {} bots on their way, {} waiting; trips made {}; listed {} auction(s); {} vendor sale(s); earned {}, paid to guilds {}; no auctioneer on the map: {}; gave up: {}."),
                 g_trips.size(), g_wantsTrip.size(), g_tripTotals.trips, g_tripTotals.listed, g_tripTotals.soldToVendor, Money(g_tripTotals.earnedCopper),
                 Money(g_tripTotals.guildCopper), g_tripTotals.noDestination, g_tripTotals.timedOut);
-            handler->PSendSysMessage("Would sell to vendors: {}; to the auction: {}. Auctions known to the market cache: {} items. Protected items: {}.",
+            handler->PSendSysMessage(BotStrings::Tr("Would sell to vendors: {}; to the auction: {}. Auctions known to the market cache: {} items. Protected items: {}."),
                 Money(g_totals.vendorCopper), Money(g_totals.auctionCopper), g_market.size(), g_protected.size());
             return;
         }
@@ -1565,7 +1566,7 @@ namespace BotEconomy
             Player* requester = ObjectAccessor::FindPlayerByLowGUID(uint32(std::strtoul(tok[1].c_str(), nullptr, 10)));
             if (!requester)
             {
-                handler->PSendSysMessage("No online player with guid {}.", tok[1]);
+                handler->PSendSysMessage(BotStrings::Tr("No online player with guid {}."), tok[1]);
                 return;
             }
             PlaceGoldOrder(requester, uint32(std::strtoul(tok[2].c_str(), nullptr, 10)), handler);
@@ -1577,11 +1578,11 @@ namespace BotEconomy
             Player* requester = ObjectAccessor::FindPlayerByLowGUID(uint32(std::strtoul(tok[1].c_str(), nullptr, 10)));
             if (!requester)
             {
-                handler->PSendSysMessage("No online player with guid {}.", tok[1]);
+                handler->PSendSysMessage(BotStrings::Tr("No online player with guid {}."), tok[1]);
                 return;
             }
             std::vector<std::string> lines = GetStockLines(requester);
-            handler->PSendSysMessage("{} reply line(s) for the guild bank:", lines.size());
+            handler->PSendSysMessage(BotStrings::Tr("{} reply line(s) for the guild bank:"), lines.size());
             for (std::string const& l : lines)
                 handler->SendSysMessage(l);
             return;
@@ -1592,7 +1593,7 @@ namespace BotEconomy
             Player* requester = ObjectAccessor::FindPlayerByLowGUID(uint32(std::strtoul(tok[1].c_str(), nullptr, 10)));
             if (!requester)
             {
-                handler->PSendSysMessage("No online player with guid {}.", tok[1]);
+                handler->PSendSysMessage(BotStrings::Tr("No online player with guid {}."), tok[1]);
                 return;
             }
             SetStockLimit(requester, uint32(std::strtoul(tok[2].c_str(), nullptr, 10)), std::strtoll(tok[3].c_str(), nullptr, 10), handler);
@@ -1603,15 +1604,15 @@ namespace BotEconomy
         {
             uint32 const now = GameTime::GetGameTimeMS().count();
             if (g_trips.empty())
-                handler->SendSysMessage("No bot is on a trip to town right now.");
+                handler->SendSysMessage(BotStrings::Tr("No bot is on a trip to town right now."));
             for (auto const& [guid, t] : g_trips)
             {
                 Player* bot = ObjectAccessor::FindPlayer(guid);
                 if (!bot)
                     continue;
-                handler->PSendSysMessage("  {} (guid {}): {:.0f} yd from the auctioneers, {} s on the way{}{}{}", bot->GetName(), guid.GetCounter(),
-                    std::hypot(bot->GetPositionX() - t.x, bot->GetPositionY() - t.y), (now - t.startedAt) / 1000, bot->IsInFlight() ? ", flying" : "",
-                    bot->IsMounted() ? ", mounted" : "", BotWorldBehavior::HasActiveErrand(guid) ? ", doing another errand first" : "");
+                handler->PSendSysMessage(BotStrings::Tr("  {} (guid {}): {:.0f} yd from the auctioneers, {} s on the way{}{}{}"), bot->GetName(), guid.GetCounter(),
+                    std::hypot(bot->GetPositionX() - t.x, bot->GetPositionY() - t.y), (now - t.startedAt) / 1000, bot->IsInFlight() ? "，飞行中" : "",
+                    bot->IsMounted() ? "，骑乘中" : "", BotWorldBehavior::HasActiveErrand(guid) ? "，先办别的差事" : "");
             }
             return;
         }
@@ -1621,21 +1622,21 @@ namespace BotEconomy
             Player* bot = sBotMgr->FindBotPlayer(uint32(std::strtoul(tok[1].c_str(), nullptr, 10)));
             if (!bot)
             {
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", tok[1]);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), tok[1]);
                 return;
             }
             g_marketAgeMs = MARKET_REFRESH_MS; // the plan below should see current prices
             RefreshMarket(0);
             std::vector<Line> plan = PlanSale(bot);
-            handler->PSendSysMessage("{} would sell {} line(s):", bot->GetName(), plan.size());
+            handler->PSendSysMessage(BotStrings::Tr("{} would sell {} line(s):"), bot->GetName(), plan.size());
             uint64 total = 0;
             for (Line const& l : plan)
             {
                 total += l.TotalCopper();
-                handler->PSendSysMessage("  {} x{} -> {} ({}), {} each ({}), {}", l.name, l.count, l.verdict == Verdict::Auction ? "auction" : "vendor", l.reason,
+                handler->PSendSysMessage(BotStrings::Tr("  {} x{} -> {} ({}), {} each ({}), {}"), l.name, l.count, l.verdict == Verdict::Auction ? "拍卖行" : "商人", l.reason,
                     Money(l.unitCopper), l.priceSource, Money(l.TotalCopper()));
             }
-            handler->PSendSysMessage("Total: {}.", Money(total));
+            handler->PSendSysMessage(BotStrings::Tr("Total: {}."), Money(total));
             return;
         }
 
@@ -1644,20 +1645,20 @@ namespace BotEconomy
             uint32 const entry = uint32(std::strtoul(tok[1].c_str(), nullptr, 10));
             if (!entry || !sObjectMgr->GetItemTemplate(entry))
             {
-                handler->PSendSysMessage("No item with id {}.", tok[1]);
+                handler->PSendSysMessage(BotStrings::Tr("No item with id {}."), tok[1]);
                 return;
             }
             if (sub == "protect")
             {
                 CharacterDatabase.DirectExecute(Acore::StringFormat("INSERT IGNORE INTO mod_coa_bot_protected_items (item_entry) VALUES ({})", entry));
                 g_protected.insert(entry);
-                handler->PSendSysMessage("Item {} is protected: bots will never sell it.", entry);
+                handler->PSendSysMessage(BotStrings::Tr("Item {} is protected: bots will never sell it."), entry);
             }
             else
             {
                 CharacterDatabase.DirectExecute(Acore::StringFormat("DELETE FROM mod_coa_bot_protected_items WHERE item_entry = {}", entry));
                 g_protected.erase(entry);
-                handler->PSendSysMessage("Item {} is no longer protected.", entry);
+                handler->PSendSysMessage(BotStrings::Tr("Item {} is no longer protected."), entry);
             }
             return;
         }
@@ -1671,19 +1672,19 @@ namespace BotEconomy
                 "SELECT at, bot_name, item_entry, item_count, verdict, reason, unit_copper, executed FROM mod_coa_bot_trade_journal ORDER BY id DESC LIMIT {}", n));
             if (!result)
             {
-                handler->SendSysMessage("The journal is empty.");
+                handler->SendSysMessage(BotStrings::Tr("The journal is empty."));
                 return;
             }
             do
             {
                 Field* f = result->Fetch();
-                handler->PSendSysMessage("{} {}: item {} x{} -> {} ({}), {} each{}", f[0].Get<std::string>(), f[1].Get<std::string>(), f[2].Get<uint32>(),
-                    f[3].Get<uint32>(), f[4].Get<std::string>(), f[5].Get<std::string>(), Money(f[6].Get<uint32>()), f[7].Get<uint8>() ? "" : " (plan)");
+                handler->PSendSysMessage(BotStrings::Tr("{} {}: item {} x{} -> {} ({}), {} each{}"), f[0].Get<std::string>(), f[1].Get<std::string>(), f[2].Get<uint32>(),
+                    f[3].Get<uint32>(), f[4].Get<std::string>(), f[5].Get<std::string>(), Money(f[6].Get<uint32>()), f[7].Get<uint8>() ? "" : "（仅计划）");
             } while (result->NextRow());
             return;
         }
 
-        handler->SendSysMessage("Usage: .botcmd economy [status | trips | goldorder <player guid> <gold> | stock <player guid> | stocklimit <player guid> <item> <keep, -1 clears> | plan <bot guid> | journal [n] | protect <item id> | unprotect <item id>]");
+        handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd economy [status | trips | goldorder <player guid> <gold> | stock <player guid> | stocklimit <player guid> <item> <keep, -1 clears> | plan <bot guid> | journal [n] | protect <item id> | unprotect <item id>]"));
     }
 
     void Forget(ObjectGuid botGuid)

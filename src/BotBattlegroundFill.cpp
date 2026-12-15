@@ -32,6 +32,7 @@
  * (BotMgr::FindBotPlayer polled per tick), not attempted synchronously.
  */
 
+#include "BotStrings.h"
 #include "engine/BotDebugLog.h"
 #include "AllBattlegroundScript.h"
 #include "BotBattlegroundFill.h"
@@ -527,14 +528,14 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
     if (!sBotMgr->BotsEnabled())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
         return false;
     }
 
     if (!sBattlemasterListStore.LookupEntry(bgTypeId_))
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: invalid battleground type id {}.", bgTypeId_);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: invalid battleground type id {}."), bgTypeId_);
         return false;
     }
 
@@ -543,14 +544,14 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
     if (bgQueueTypeId == BATTLEGROUND_QUEUE_NONE)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: type id {} is an arena, not a battleground.", bgTypeId_);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: type id {} is an arena, not a battleground."), bgTypeId_);
         return false;
     }
 
     if (bot->InBattleground())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is already in a battleground.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is already in a battleground."), bot->GetName());
         return false;
     }
 
@@ -562,7 +563,7 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
     if (!bracketEntry)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no battleground bracket covers bot '{}' at level {}.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no battleground bracket covers bot '{}' at level {}."),
                 bot->GetName(), bot->GetLevel());
         return false;
     }
@@ -570,19 +571,19 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
     if (!bot->HasFreeBattlegroundQueueId())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no free battleground queue slot.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' has no free battleground queue slot."), bot->GetName());
         return false;
     }
     if (!bot->CanJoinToBattleground(bgTemplate))
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' can't join (deserter debuff?).", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' can't join (deserter debuff?)."), bot->GetName());
         return false;
     }
     if (!bot->GetBGAccessByLevel(bgTypeId))
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' isn't eligible for this battleground at its level.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' isn't eligible for this battleground at its level."), bot->GetName());
         return false;
     }
 
@@ -609,7 +610,7 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
     sScriptMgr->OnPlayerJoinBG(bot);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' (team {}) joined the queue for battleground type {}.",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' (team {}) joined the queue for battleground type {}."),
             bot->GetName(), uint32(bot->GetTeamId()), bgTypeId_);
     return true;
 }

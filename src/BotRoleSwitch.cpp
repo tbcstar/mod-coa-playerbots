@@ -1,4 +1,5 @@
 #include "BotRoleSwitch.h"
+#include "BotStrings.h"
 #include "BotSpawnRandom.h"
 
 #include "BotAI.h"
@@ -88,7 +89,7 @@ bool TrySwitch(Player* bot, BotRoleRoster::Role target, char const* reason, Chat
     if (!sBotMgr->IsBotPlayer(bot))
     {
         if (feedback)
-            feedback->PSendSysMessage("BotRoleSwitch: refuse '{}': only companions may switch roles.", bot->GetName());
+            feedback->PSendSysMessage(BotStrings::Tr("BotRoleSwitch: refuse '{}': only companions may switch roles."), bot->GetName());
         return false;
     }
 
@@ -106,7 +107,7 @@ bool TrySwitch(Player* bot, BotRoleRoster::Role target, char const* reason, Chat
         LOG_INFO("module.coa-playerbots", "BotRoleSwitch: refuse '{}' -> {}: in combat.", bot->GetName(),
             BotRoleRoster::RoleName(target));
         if (feedback)
-            feedback->PSendSysMessage("BotRoleSwitch: '{}' is in combat; no switch.", bot->GetName());
+            feedback->PSendSysMessage(BotStrings::Tr("BotRoleSwitch: '{}' is in combat; no switch."), bot->GetName());
         return false;
     }
 
@@ -116,7 +117,7 @@ bool TrySwitch(Player* bot, BotRoleRoster::Role target, char const* reason, Chat
         LOG_INFO("module.coa-playerbots", "BotRoleSwitch: class {} cannot fill role {} ('{}' unchanged).", uint32(classId),
             BotRoleRoster::RoleName(target), bot->GetName());
         if (feedback)
-            feedback->PSendSysMessage("BotRoleSwitch: class {} has no {} spec.", uint32(classId),
+            feedback->PSendSysMessage(BotStrings::Tr("BotRoleSwitch: class {} has no {} spec."), uint32(classId),
                 BotRoleRoster::RoleName(target));
         return false;
     }
@@ -158,7 +159,7 @@ bool TrySwitch(Player* bot, BotRoleRoster::Role target, char const* reason, Chat
             "BotRoleSwitch: switch failed for '{}' (wanted spec {}, got {}); rolled back to spec {}.",
             bot->GetName(), newSpec, actualSpec, oldSpec);
         if (feedback)
-            feedback->PSendSysMessage("BotRoleSwitch: switch for '{}' FAILED (wanted spec {}, got {}); rolled back.",
+            feedback->PSendSysMessage(BotStrings::Tr("BotRoleSwitch: switch for '{}' FAILED (wanted spec {}, got {}); rolled back."),
                 bot->GetName(), newSpec, actualSpec);
         return false;
     }
@@ -182,7 +183,7 @@ bool TrySwitch(Player* bot, BotRoleRoster::Role target, char const* reason, Chat
         "BotRoleSwitch: '{}' is now {} (spec {}, archived role {}), switch took {} ms.", bot->GetName(),
         BotRoleRoster::RoleName(target), actualSpec, BotRoleRoster::RoleName(target), elapsedMs);
     if (feedback)
-        feedback->PSendSysMessage("BotRoleSwitch: '{}' -> {} (spec {}) in {} ms.", bot->GetName(),
+        feedback->PSendSysMessage(BotStrings::Tr("BotRoleSwitch: '{}' -> {} (spec {}) in {} ms."), bot->GetName(),
             BotRoleRoster::RoleName(target), actualSpec, elapsedMs);
     return true;
 }

@@ -1,4 +1,5 @@
 #include "training/TrainingArenaManager.h"
+#include "BotStrings.h"
 #include "BotGear.h"
 #include "BotAI.h"
 #include "BotPerformance.h"
@@ -151,7 +152,7 @@ public:
         std::string action(args);
         if (action == "reset") CoaBotPerf::Reset();
         else if (action == "dump")
-            handler->SendSysMessage(CoaBotPerf::RequestDump() ? "CoaBotPerf dump queued" : "CoaBotPerf disabled or dump pending");
+            handler->SendSysMessage(CoaBotPerf::RequestDump() ? BotStrings::Tr("CoaBotPerf 报告已排入队列") : BotStrings::Tr("CoaBotPerf 已禁用或报告仍在生成"));
         else if (!action.empty() && action != "status") return false;
         handler->SendSysMessage(CoaBotPerf::Status());
         return true;
@@ -188,7 +189,7 @@ public:
 
         LOG_INFO("module.coa-playerbots.lazy", "BotLazy: refusing '.botcmd {}' in on-demand mode (CoaBots.Lazy.AllowManualSpawn = 0).", command);
         if (handler)
-            handler->SendSysMessage("BotMgr: companions are raised on demand here; manual spawning is disabled (CoaBots.Lazy.AllowManualSpawn = 0).");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are raised on demand here; manual spawning is disabled (CoaBots.Lazy.AllowManualSpawn = 0)."));
         return true;
     }
 
@@ -219,7 +220,7 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         if (RejectManualSpawnInOnDemand(handler, "spawnrandom"))
@@ -235,7 +236,7 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         if (RejectManualSpawnInOnDemand(handler, "spawnleveled"))
@@ -252,7 +253,7 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         if (RejectManualSpawnInOnDemand(handler, "spawnfleet"))
@@ -266,7 +267,7 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         if (RejectManualSpawnInOnDemand(handler, "spawncustom"))
@@ -284,14 +285,14 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         Player* bot = sBotMgr->FindBotPlayer(charLowGuid);
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         BotBGFill::JoinBotToBattlegroundQueue(bot, bgTypeId, handler);
@@ -304,16 +305,16 @@ public:
         Player* bot = sBotMgr->FindBotPlayer(charLowGuid);
         if (!bot || !bot->GetMap())
         {
-            handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         Map* map = bot->GetMap();
-        handler->PSendSysMessage("ROSTER map {} difficulty {}: {}", map->GetId(), uint32(map->GetDifficulty()), DungeonRoster::Describe(map, bot));
+        handler->PSendSysMessage(BotStrings::Tr("ROSTER map {} difficulty {}: {}"), map->GetId(), uint32(map->GetDifficulty()), DungeonRoster::Describe(map, bot));
         std::string events;
         for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
             if (ev.mapId == map->GetId())
                 events += Acore::StringFormat("[{} #{} {} steps{}] ", ev.name, ev.id, ev.steps.size(), ev.activation == EventActivation::Conditional ? " cond" : "");
-        handler->PSendSysMessage("EVENTS: {}", events.empty() ? "none" : events);
+        handler->PSendSysMessage(BotStrings::Tr("EVENTS: {}"), events.empty() ? "无" : events);
         // What the map's script and the surroundings look like right now: the first thing to read when a group stands still.
         if (InstanceMap* instanceMap = map->ToInstanceMap())
             if (InstanceScript* inst = instanceMap->GetInstanceScript())
@@ -324,7 +325,7 @@ public:
                 for (uint32 i = 0; i < 64; ++i)
                     if (uint32 v = inst->GetData(i))
                         data += Acore::StringFormat("{}={} ", i, v);
-                handler->PSendSysMessage("STATE bosses {}| data {}", states, data.empty() ? "none" : data);
+                handler->PSendSysMessage(BotStrings::Tr("STATE bosses {}| data {}"), states, data.empty() ? "无" : data);
             }
         std::list<Unit*> units;
         {
@@ -347,7 +348,7 @@ public:
                 c->IsInCombat() ? " cmb" : "", c->GetUInt32Value(UNIT_FIELD_FLAGS), c->IsHostileTo(bot) ? 1 : 0);
             ++shown;
         }
-        handler->PSendSysMessage("NEAR {}", census.empty() ? "none" : census);
+        handler->PSendSysMessage(BotStrings::Tr("NEAR {}"), census.empty() ? "无" : census);
         return true;
     }
 
@@ -357,7 +358,7 @@ public:
         Player* bot = sBotMgr->FindBotPlayer(charLowGuid);
         if (!bot)
         {
-            handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         std::string line;
@@ -366,7 +367,7 @@ public:
             SpellInfo const* info = sSpellMgr->GetSpellInfo(id);
             line += Acore::StringFormat(" {}({})", id, info ? info->SpellName[0] : "?");
         }
-        handler->PSendSysMessage("MANASPELLS class {} power {}: {}", uint32(bot->getClass()), uint32(bot->getPowerType()), line.empty() ? " none" : line);
+        handler->PSendSysMessage(BotStrings::Tr("MANASPELLS class {} power {}: {}"), uint32(bot->getClass()), uint32(bot->getPowerType()), line.empty() ? " 无" : line);
         return true;
     }
 
@@ -381,14 +382,14 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         Player* bot = sBotMgr->FindBotPlayer(charLowGuid);
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         lfg::LfgDungeonSet dungeons;
@@ -399,12 +400,12 @@ public:
         sScriptMgr->OnResolveLfgQueuePolicy(bot->GetGUID(), policy);
         sLFGMgr->JoinLfg(bot, roleBit, dungeons, "");
         if (handler)
-            handler->PSendSysMessage("BotMgr: lfg state before {} after {}; lock status of dungeon {}: {}; queue mode {}; deserter aura {}; in group {}; options {}.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: lfg state before {} after {}; lock status of dungeon {}: {}; queue mode {}; deserter aura {}; in group {}; options {}."),
                 0, uint32(sLFGMgr->GetState(bot->GetGUID())), dungeonId, lockItr == locks.end() ? -1 : int32(lockItr->second), uint32(policy.compositionMode),
                 bot->HasAura(lfg::LFG_SPELL_DUNGEON_DESERTER), bot->GetGroup() != nullptr, uint32(sLFGMgr->GetOptions()));
         BotLfgFill::WatchForProposal(bot);
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' asked to join LFG for dungeon {} as role {}.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' asked to join LFG for dungeon {} as role {}."),
                 bot->GetName(), dungeonId, roleBit);
         return true;
     }
@@ -414,7 +415,7 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         sBotMgr->AcceptInvite(charLowGuid, handler);
@@ -429,14 +430,14 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         Player* commander = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(charLowGuid));
         if (!commander)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online player with guid {} found.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), charLowGuid);
             return true;
         }
         sBotMgr->QuickFillGroup(commander, handler);
@@ -449,13 +450,13 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         Player* commander = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(charLowGuid));
         if (!commander)
         {
-            handler->PSendSysMessage("BotMgr: no online player with guid {} found.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), charLowGuid);
             return true;
         }
         BotMgr::BotListQuery query;
@@ -477,13 +478,13 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         Player* commander = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(charLowGuid));
         if (!commander)
         {
-            handler->PSendSysMessage("BotMgr: no online player with guid {} found.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), charLowGuid);
             return true;
         }
         BotRole parsed = BotRole::Dps;
@@ -493,7 +494,7 @@ public:
             parsed = BotRole::Healer;
         else if (role != "dps")
         {
-            handler->SendSysMessage("Usage: .botcmd invitebot <player guid> <tank|healer|dps>");
+            handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd invitebot <player guid> <tank|healer|dps>"));
             return true;
         }
         sBotMgr->InviteBotForRole(commander, parsed, handler);
@@ -511,25 +512,25 @@ public:
     {
         if (!charLowGuid)
         {
-            handler->SendSysMessage("Bot revive: usage -- .botcmd revive <charLowGuid>.");
+            handler->SendSysMessage(BotStrings::Tr("Bot revive: usage -- .botcmd revive <charLowGuid>."));
             return true;
         }
 
         Player* bot = sBotMgr->FindBotPlayer(*charLowGuid);
         if (!bot)
         {
-            handler->PSendSysMessage("BotMgr: no online bot with guid {}.", *charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), *charLowGuid);
             return true;
         }
 
         if (bot->IsAlive())
         {
-            handler->SendSysMessage("Bot revive: this bot is alive.");
+            handler->SendSysMessage(BotStrings::Tr("Bot revive: this bot is alive."));
             return true;
         }
 
         BotAI::RequestExplicitCorpseRelease(bot->GetGUID());
-        handler->PSendSysMessage("Bot revive: '{}' will release its spirit on the next tick.", bot->GetName());
+        handler->PSendSysMessage(BotStrings::Tr("Bot revive: '{}' will release its spirit on the next tick."), bot->GetName());
         return true;
     }
 
@@ -541,12 +542,12 @@ public:
             if (!bot)
             {
                 if (handler)
-                    handler->PSendSysMessage("BotMgr: no online bot with guid {}.", *charLowGuid);
+                    handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), *charLowGuid);
                 return true;
             }
             if (bot->IsInCombat() || bot->GetTradeData() || bot->IsBeingTeleported())
             {
-                handler->SendSysMessage("Bot gear: this bot is busy; try again when idle.");
+                handler->SendSysMessage(BotStrings::Tr("Bot gear: this bot is busy; try again when idle."));
                 return true;
             }
             sBotMgr->GearUpBot(bot, handler);
@@ -566,7 +567,7 @@ public:
         if (!charLowGuid || !*charLowGuid)
         {
             if (handler)
-                handler->SendSysMessage("Usage: .botcmd freshen <charLowGuid> [level]");
+                handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd freshen <charLowGuid> [level]"));
             return true;
         }
 
@@ -576,7 +577,7 @@ public:
         if (online && BotSpawn::IsClassExcluded(online->getClass()))
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: refusing to freshen '{}' -- class {} is excluded from the companion pool.",
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: refusing to freshen '{}' -- class {} is excluded from the companion pool."),
                     online->GetName(), uint32(online->getClass()));
             return true;
         }
@@ -584,7 +585,7 @@ public:
         {
             BotSpawn::FreshenBot(online, targetLevel);
             if (handler)
-                handler->PSendSysMessage("BotMgr: freshened online bot '{}'.", online->GetName());
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: freshened online bot '{}'."), online->GetName());
             return true;
         }
 
@@ -606,12 +607,12 @@ public:
             if (!bot)
             {
                 if (handler)
-                    handler->PSendSysMessage("BotMgr: no online bot with guid {}.", *charLowGuid);
+                    handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), *charLowGuid);
                 return true;
             }
             BotSpawn::GrantAllProfessions(bot, bot->GetLevel());
             if (handler)
-                handler->PSendSysMessage("BotMgr: granted all professions to '{}'.", bot->GetName());
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: granted all professions to '{}'."), bot->GetName());
             return true;
         }
 
@@ -619,7 +620,7 @@ public:
         for (Player* bot : bots)
             BotSpawn::GrantAllProfessions(bot, bot->GetLevel());
         if (handler)
-            handler->PSendSysMessage("BotMgr: profession-trainer pass done for {} online bot(s).", uint32(bots.size()));
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: profession-trainer pass done for {} online bot(s)."), uint32(bots.size()));
         return true;
     }
 
@@ -649,16 +650,16 @@ public:
         if (!commander)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online player with guid {} found.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), charLowGuid);
             return true;
         }
         std::vector<std::string> lines = sBotMgr->GetGuildRosterInfo(commander);
         if (handler)
         {
             if (lines.empty())
-                handler->PSendSysMessage("BotMgr: no online guild-mate bots found for '{}'.", commander->GetName());
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online guild-mate bots found for '{}'."), commander->GetName());
             for (std::string const& line : lines)
-                handler->PSendSysMessage("BotMgr: {}", line);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: {}"), line);
         }
         return true;
     }
@@ -721,7 +722,7 @@ public:
     static bool HandleBotDespawnAllCommand(ChatHandler* handler)
     {
         uint32 n = sBotMgr->DespawnAllBots();
-        handler->PSendSysMessage("BotMgr: {} bot(s) logged out; no bot character was deleted.", n);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: {} bot(s) logged out; no bot character was deleted."), n);
         return true;
     }
 
@@ -731,12 +732,12 @@ public:
         if (!sBotMgr->BotsEnabled())
         {
             if (handler)
-                handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+                handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
             return true;
         }
         uint32 queued = sBotMgr->QueueAllBotsForAutoLogin(count.value_or(0));
         if (handler)
-            handler->PSendSysMessage("BotMgr: queued {} offline bot(s) for login.", queued);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: queued {} offline bot(s) for login."), queued);
         return true;
     }
 
@@ -744,7 +745,7 @@ public:
     static bool HandleBotSpawnCancelCommand(ChatHandler* handler)
     {
         uint32 n = BotSpawn::CancelPendingSpawns();
-        handler->PSendSysMessage("BotMgr: cancelled {} queued bot spawn(s).", n);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: cancelled {} queued bot spawn(s)."), n);
         return true;
     }
 
@@ -821,7 +822,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         WorldBrain::Describe(bot, handler);
@@ -835,7 +836,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         if (handler)
@@ -850,7 +851,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         for (bool force : { false, true })
@@ -860,7 +861,7 @@ public:
             auto const& pts = path.GetPath();
             G3D::Vector3 const end = path.GetActualEndPosition();
             if (handler)
-                handler->PSendSysMessage("pathtest force={} ok={} type={} points={} length={:.0f} actualEnd=({:.0f}, {:.0f}, {:.0f}) from ({:.0f}, {:.0f}, {:.0f}) to ({:.0f}, {:.0f}, {:.0f})",
+                handler->PSendSysMessage(BotStrings::Tr("pathtest force={} ok={} type={} points={} length={:.0f} actualEnd=({:.0f}, {:.0f}, {:.0f}) from ({:.0f}, {:.0f}, {:.0f}) to ({:.0f}, {:.0f}, {:.0f})"),
                     force, ok, uint32(path.GetPathType()), pts.size(), path.getPathLength(), end.x, end.y, end.z,
                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), x, y, z);
         }
@@ -874,13 +875,13 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         uint8 const level = bot->GetLevel();
         uint8 const team = uint8(bot->GetTeamId());
         handler->PSendSysMessage("{}", DangerMap::Summary());
-        handler->PSendSysMessage("risk here {:.1f}, at the goal {:.1f} (level {}, team {})", DangerMap::Risk(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), level, team),
+        handler->PSendSysMessage(BotStrings::Tr("risk here {:.1f}, at the goal {:.1f} (level {}, team {})"), DangerMap::Risk(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), level, team),
             DangerMap::Risk(bot->GetMapId(), x, y, level, team), uint32(level), uint32(team));
         std::vector<DangerMap::Waypoint> route = DangerMap::Plan(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), x, y, level, team);
         std::string line;
@@ -889,10 +890,10 @@ public:
             float t = float(i) / 10.0f;
             line += Acore::StringFormat(" {:.0f}", DangerMap::Risk(bot->GetMapId(), bot->GetPositionX() + (x - bot->GetPositionX()) * t, bot->GetPositionY() + (y - bot->GetPositionY()) * t, level, team));
         }
-        handler->PSendSysMessage("risk along the straight line, every tenth:{}", line);
-        handler->PSendSysMessage("route: {} waypoint(s)", route.size());
+        handler->PSendSysMessage(BotStrings::Tr("risk along the straight line, every tenth:{}"), line);
+        handler->PSendSysMessage(BotStrings::Tr("route: {} waypoint(s)"), route.size());
         for (DangerMap::Waypoint const& w : route)
-            handler->PSendSysMessage("  ({:.0f}, {:.0f}) risk {:.1f}", w.x, w.y, DangerMap::Risk(bot->GetMapId(), w.x, w.y, level, team));
+            handler->PSendSysMessage(BotStrings::Tr("  ({:.0f}, {:.0f}) risk {:.1f}"), w.x, w.y, DangerMap::Risk(bot->GetMapId(), w.x, w.y, level, team));
         return true;
     }
 
@@ -901,7 +902,7 @@ public:
     {
         for (uint32 i = 0; i < std::min<uint32>(times, 10); ++i)
             DangerMap::NoteDeath(mapId, x, y);
-        handler->PSendSysMessage("noted {} death(s) at map {} ({:.0f}, {:.0f})", std::min<uint32>(times, 10), mapId, x, y);
+        handler->PSendSysMessage(BotStrings::Tr("noted {} death(s) at map {} ({:.0f}, {:.0f})"), std::min<uint32>(times, 10), mapId, x, y);
         return true;
     }
 
@@ -911,7 +912,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         if (handler)
@@ -935,7 +936,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         BotAI::ReportProfile(bot, handler);
@@ -949,7 +950,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         BotAI::ReportAbilities(bot, handler);
@@ -962,7 +963,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         if (spellId)
@@ -978,7 +979,7 @@ public:
         if (!bot)
         {
             if (handler)
-                handler->PSendSysMessage("BotMgr: no online bot with guid {}.", charLowGuid);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online bot with guid {}."), charLowGuid);
             return true;
         }
         BotAI::ReportStrategy(bot, handler);
@@ -991,7 +992,7 @@ public:
         Player* bot = sBotMgr->FindBotPlayer(charLowGuid);
         if (!bot)
         {
-            handler->PSendSysMessage("itemfit: bot {} is not online.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("itemfit: bot {} is not online."), charLowGuid);
             return true;
         }
         std::istringstream stream{std::string(itemList)};
@@ -1002,10 +1003,10 @@ public:
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
             if (!proto)
             {
-                handler->PSendSysMessage("itemfit: item {} unknown.", entry);
+                handler->PSendSysMessage(BotStrings::Tr("itemfit: item {} unknown."), entry);
                 continue;
             }
-            handler->PSendSysMessage("itemfit: item={} class={} sub={} inv={} kitFit={:.0f} total={:.0f}", entry, proto->Class,
+            handler->PSendSysMessage(BotStrings::Tr("itemfit: item={} class={} sub={} inv={} kitFit={:.0f} total={:.0f}"), entry, proto->Class,
                 proto->SubClass, proto->InventoryType, BotAI::WeaponKitFit(bot, proto), BotAI::ScoreItemForBot(bot, proto, role));
         }
         return true;
@@ -1046,12 +1047,12 @@ public:
                 ++mismatches;
         }
 
-        handler->PSendSysMessage("BotRoleRoster: declared rows={} tank={} healer={} dps={}", rows.size(),
+        handler->PSendSysMessage(BotStrings::Tr("BotRoleRoster: declared rows={} tank={} healer={} dps={}"), rows.size(),
             declared["tank"], declared["healer"], declared["dps"]);
-        handler->PSendSysMessage("BotRoleRoster: live online={} tank={} healer={} dps={} declared/live mismatches={}",
+        handler->PSendSysMessage(BotStrings::Tr("BotRoleRoster: live online={} tank={} healer={} dps={} declared/live mismatches={}"),
             online, live["tank"], live["healer"], live["dps"], mismatches);
         if (rows.empty())
-            handler->SendSysMessage("BotRoleRoster: no rows yet -- login falls back to the SpecBalance heuristics; run .botcmd rolesrebalance to declare the roster.");
+            handler->SendSysMessage(BotStrings::Tr("BotRoleRoster: no rows yet -- login falls back to the SpecBalance heuristics; run .botcmd rolesrebalance to declare the roster."));
         return true;
     }
 
@@ -1068,7 +1069,7 @@ public:
             "SELECT c.guid, c.class FROM characters c WHERE c.account IN (SELECT accountId FROM coa_bot_accounts) ORDER BY c.guid");
         if (!result)
         {
-            handler->SendSysMessage("BotRoleRoster: no companion characters found under coa_bot_accounts.");
+            handler->SendSysMessage(BotStrings::Tr("BotRoleRoster: no companion characters found under coa_bot_accounts."));
             return false;
         }
 
@@ -1137,21 +1138,21 @@ public:
         // build wrote for it. The reconciliation below deletes them, which is what makes a second
         // real run a no-op.
         BotRoleRoster::Plan const plan = BotRoleRoster::PlanAssignments(candidates, wantTanks, wantHealers, wantDps, capable);
-        handler->PSendSysMessage("BotRoleRoster: plan candidates={} rows={} tank={} healer={} dps={} skipped={} batch={}",
+        handler->PSendSysMessage(BotStrings::Tr("BotRoleRoster: plan candidates={} rows={} tank={} healer={} dps={} skipped={} batch={}"),
             candidates.size(), plan.rows.size(), plan.tanks, plan.healers, plan.dps, plan.skipped, batchSize);
         if (excludedCandidates || prunedRows)
-            handler->PSendSysMessage("BotRoleRoster: excluded classes {} -- dropped {} candidate(s) and {} stale row(s).",
-                excludedSql.empty() ? "none" : excludedSql, excludedCandidates, prunedRows);
+            handler->PSendSysMessage(BotStrings::Tr("BotRoleRoster: excluded classes {} -- dropped {} candidate(s) and {} stale row(s)."),
+                excludedSql.empty() ? "无" : excludedSql, excludedCandidates, prunedRows);
         for (std::string const& note : plan.notes)
-            handler->SendSysMessage("BotRoleRoster: " + note);
+            handler->SendSysMessage(BotStrings::Tr("BotRoleRoster: ") + note);
         if (dryRun)
         {
-            handler->SendSysMessage("BotRoleRoster: dry run -- nothing written.");
+            handler->SendSysMessage(BotStrings::Tr("BotRoleRoster: dry run -- nothing written."));
             return true;
         }
         if (plan.rows.empty())
         {
-            handler->SendSysMessage("BotRoleRoster: the plan is empty -- refusing to wipe coa_bot_role.");
+            handler->SendSysMessage(BotStrings::Tr("BotRoleRoster: the plan is empty -- refusing to wipe coa_bot_role."));
             return false;
         }
 
@@ -1230,14 +1231,14 @@ public:
         uint32 dbTotal = 0;
         if (QueryResult total = CharacterDatabase.Query("SELECT COUNT(*) FROM coa_bot_role"))
             dbTotal = total->Fetch()[0].Get<uint32>();
-        handler->PSendSysMessage("BotRoleRoster: declared {} rows, wrote {}, removed {} -- coa_bot_role now {} row(s) tank={} healer={} dps={} (apply on next login/rebalance).",
+        handler->PSendSysMessage(BotStrings::Tr("BotRoleRoster: declared {} rows, wrote {}, removed {} -- coa_bot_role now {} row(s) tank={} healer={} dps={} (apply on next login/rebalance)."),
             plan.rows.size(), written, removed, dbTotal, dbTanks, dbHealers, dbDps);
         if (dbTotal != plan.rows.size() || dbTanks != plan.tanks || dbHealers != plan.healers || dbDps != plan.dps)
         {
             LOG_ERROR("module.coa-playerbots",
                 "BotRoleRoster: NOT CONVERGED -- plan rows={} tank={} healer={} dps={} but coa_bot_role holds {} (tank {} healer {} dps {}).",
                 plan.rows.size(), plan.tanks, plan.healers, plan.dps, dbTotal, dbTanks, dbHealers, dbDps);
-            handler->PSendSysMessage("BotRoleRoster: NOT CONVERGED -- plan {} (tank {} healer {} dps {}) but the table holds {} (tank {} healer {} dps {}). Check the server log.",
+            handler->PSendSysMessage(BotStrings::Tr("BotRoleRoster: NOT CONVERGED -- plan {} (tank {} healer {} dps {}) but the table holds {} (tank {} healer {} dps {}). Check the server log."),
                 plan.rows.size(), plan.tanks, plan.healers, plan.dps, dbTotal, dbTanks, dbHealers, dbDps);
         }
         return true;
@@ -1264,7 +1265,7 @@ public:
         std::string const excludedSql = BotClassPool::ToSqlList(excludedClasses);
         if (excludedSql.empty())
         {
-            handler->SendSysMessage("purgeexcluded: no class is excluded (AiPlayerbot.ExcludedBotClasses / CoaBots.ExcludedBotClasses are empty).");
+            handler->SendSysMessage(BotStrings::Tr("purgeexcluded: no class is excluded (AiPlayerbot.ExcludedBotClasses / CoaBots.ExcludedBotClasses are empty)."));
             return false;
         }
 
@@ -1273,7 +1274,7 @@ public:
             excludedSql);
         if (!result)
         {
-            handler->PSendSysMessage("purgeexcluded: no companion character of class {} is left.", excludedSql);
+            handler->PSendSysMessage(BotStrings::Tr("purgeexcluded: no companion character of class {} is left."), excludedSql);
             return true;
         }
 
@@ -1317,11 +1318,11 @@ public:
             }
         }
 
-        handler->PSendSysMessage("purgeexcluded: class {} -- {} companion(s) found, {} left their party, {} logged out, "
-                                 "roster rows deleted, {} character(s) deleted.",
+        handler->PSendSysMessage(BotStrings::Tr("purgeexcluded: class {} -- {} companion(s) found, {} left their party, {} logged out, "
+                                 "roster rows deleted, {} character(s) deleted."),
             excludedSql, characters.size(), leftParties, loggedOut, deletedCharacters);
         if (!deleteCharacters)
-            handler->SendSysMessage("purgeexcluded: characters stay on disk; run 'purgeexcluded delete' to remove them too.");
+            handler->SendSysMessage(BotStrings::Tr("purgeexcluded: characters stay on disk; run 'purgeexcluded delete' to remove them too."));
         return true;
     }
 
@@ -1331,7 +1332,7 @@ public:
         BotRoleRoster::Role role;
         if (!BotRoleRoster::ParseRole(roleName, role))
         {
-            handler->PSendSysMessage("roleswitch: unknown role '{}' (tank|healer|dps).", roleName);
+            handler->PSendSysMessage(BotStrings::Tr("roleswitch: unknown role '{}' (tank|healer|dps)."), roleName);
             return false;
         }
 
@@ -1346,7 +1347,7 @@ public:
         }
         if (!bot)
         {
-            handler->PSendSysMessage("roleswitch: guid {} is not an online companion.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("roleswitch: guid {} is not an online companion."), charLowGuid);
             return false;
         }
 
@@ -1363,7 +1364,7 @@ public:
         BotAI::SetManualCommand(ObjectGuid::Create<HighGuid::Player>(charLowGuid), BotManualCommand::Follow,
             ObjectGuid::Empty, commander ? commander->GetGUID() : ObjectGuid::Empty);
         if (handler)
-            handler->PSendSysMessage("BotMgr: guid {} set to manual command Follow.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guid {} set to manual command Follow."), charLowGuid);
         return true;
     }
 
@@ -1371,7 +1372,7 @@ public:
     {
         BotAI::SetManualCommand(ObjectGuid::Create<HighGuid::Player>(charLowGuid), BotManualCommand::Stay);
         if (handler)
-            handler->PSendSysMessage("BotMgr: guid {} set to manual command Stay.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guid {} set to manual command Stay."), charLowGuid);
         return true;
     }
 
@@ -1379,7 +1380,7 @@ public:
     {
         BotAI::StopAttack(ObjectGuid::Create<HighGuid::Player>(charLowGuid));
         if (handler)
-            handler->PSendSysMessage("BotMgr: guid {} attack stopped, manual command reset.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guid {} attack stopped, manual command reset."), charLowGuid);
         return true;
     }
 
@@ -1394,26 +1395,26 @@ public:
         Player* player = handler->GetPlayer();
         if (!player)
         {
-            handler->SendSysMessage("This command can only be used in-game.");
+            handler->SendSysMessage(BotStrings::Tr("This command can only be used in-game."));
             return true;
         }
 
         Group* group = player->GetGroup();
         if (!group)
         {
-            handler->SendSysMessage("You are not in a group.");
+            handler->SendSysMessage(BotStrings::Tr("You are not in a group."));
             return true;
         }
 
         if (group->GetLeaderGUID() != player->GetGUID())
         {
-            handler->SendSysMessage("Only the group leader can set formation.");
+            handler->SendSysMessage(BotStrings::Tr("Only the group leader can set formation."));
             return true;
         }
 
         BotGroupFormation formation = ParseFormation(formationName);
         sBotMgr->SetGroupFormation(player->GetGUID(), formation);
-        handler->PSendSysMessage("Bot formation set to: {}", FormationToString(formation));
+        handler->PSendSysMessage(BotStrings::Tr("Bot formation set to: {}"), FormationToString(formation));
 
         for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
@@ -1435,26 +1436,26 @@ public:
         Player* player = handler->GetPlayer();
         if (!player)
         {
-            handler->SendSysMessage("Command only available in-game.");
+            handler->SendSysMessage(BotStrings::Tr("Command only available in-game."));
             return true;
         }
 
         Group* group = player->GetGroup();
         if (!group)
         {
-            handler->SendSysMessage("You are not in a group.");
+            handler->SendSysMessage(BotStrings::Tr("You are not in a group."));
             return true;
         }
 
         if (group->GetLeaderGUID() != player->GetGUID())
         {
-            handler->SendSysMessage("Only the group leader can toggle auto-dungeon mode.");
+            handler->SendSysMessage(BotStrings::Tr("Only the group leader can toggle auto-dungeon mode."));
             return true;
         }
 
         bool enable = (stateStr == "on" || stateStr == "1" || stateStr == "true" || stateStr == "enable");
         sBotMgr->SetAutoDungeonMode(player->GetGUID(), enable);
-        handler->PSendSysMessage("Auto-dungeon mode: {}", enable ? "ENABLED" : "DISABLED");
+        handler->PSendSysMessage(BotStrings::Tr("Auto-dungeon mode: {}"), enable ? "已开启" : "已关闭");
 
         if (!enable)
         {
@@ -1481,7 +1482,7 @@ public:
     {
         BotAI::SetSuspended(ObjectGuid::Create<HighGuid::Player>(charLowGuid), true);
         if (handler)
-            handler->PSendSysMessage("BotMgr: guid {} BotAI suspended.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guid {} BotAI suspended."), charLowGuid);
         return true;
     }
 
@@ -1489,7 +1490,7 @@ public:
     {
         BotAI::SetSuspended(ObjectGuid::Create<HighGuid::Player>(charLowGuid), false);
         if (handler)
-            handler->PSendSysMessage("BotMgr: guid {} BotAI resumed.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guid {} BotAI resumed."), charLowGuid);
         return true;
     }
 
@@ -1522,7 +1523,7 @@ public:
                           (toggle.empty() && !WorldEncounterDirector::IsDebugLogging()));
             WorldEncounterDirector::SetDebugLogging(enable);
             if (handler)
-                handler->PSendSysMessage("DynamicEncounters: debug logging {}.", enable ? "ON" : "OFF");
+                handler->PSendSysMessage(BotStrings::Tr("DynamicEncounters: debug logging {}."), enable ? "开" : "关");
             return true;
         }
 
@@ -1542,7 +1543,7 @@ public:
             }
             WorldEncounterDirector::ResetCooldowns(playerGuid);
             if (handler)
-                handler->SendSysMessage("DynamicEncounters: cooldowns reset.");
+                handler->SendSysMessage(BotStrings::Tr("DynamicEncounters: cooldowns reset."));
             return true;
         }
 
@@ -1559,13 +1560,13 @@ public:
             if (botGuid.IsEmpty())
             {
                 if (handler)
-                    handler->SendSysMessage("Usage: .botcmd encounter validate <botGuidLow>");
+                    handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd encounter validate <botGuidLow>"));
                 return true;
             }
             std::string summary;
             bool ok = WorldEncounterDirector::ValidateEncounterCleanup(botGuid, summary);
             if (handler)
-                handler->PSendSysMessage("Bot {} cleanup validation: {} ({})", botGuid.GetCounter(), ok ? "PASS" : "FAIL", summary);
+                handler->PSendSysMessage(BotStrings::Tr("Bot {} cleanup validation: {} ({})"), botGuid.GetCounter(), ok ? "通过" : "未通过", summary);
             return true;
         }
 
@@ -1573,7 +1574,7 @@ public:
         {
             WorldEncounterDirector::LoadConfig();
             if (handler)
-                handler->SendSysMessage("DynamicEncounters: configuration reloaded.");
+                handler->SendSysMessage(BotStrings::Tr("DynamicEncounters: configuration reloaded."));
             return true;
         }
 
@@ -1590,11 +1591,11 @@ public:
             if (botGuid.IsEmpty())
             {
                 if (handler)
-                    handler->SendSysMessage("Usage: .botcmd encounter bot <botGuidLow>");
+                    handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd encounter bot <botGuidLow>"));
                 return true;
             }
             if (handler)
-                handler->PSendSysMessage("Bot {}: {}", botGuid.GetCounter(), WorldEncounterDirector::DescribeBot(botGuid));
+                handler->PSendSysMessage(BotStrings::Tr("Bot {}: {}"), botGuid.GetCounter(), WorldEncounterDirector::DescribeBot(botGuid));
             return true;
         }
 
@@ -1613,7 +1614,7 @@ public:
             if (playerGuid.IsEmpty())
             {
                 if (handler)
-                    handler->SendSysMessage("Usage: .botcmd encounter memory [playerGuidLow]");
+                    handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd encounter memory [playerGuidLow]"));
                 return true;
             }
             if (handler)
@@ -1629,7 +1630,7 @@ public:
             {
                 uint32 stopped = WorldEncounterDirector::StopAllEncounters();
                 if (handler)
-                    handler->PSendSysMessage("DynamicEncounters: stopped {} active encounter(s).", stopped);
+                    handler->PSendSysMessage(BotStrings::Tr("DynamicEncounters: stopped {} active encounter(s)."), stopped);
                 return true;
             }
 
@@ -1650,7 +1651,7 @@ public:
             if (type == EncounterType::None)
             {
                 if (handler)
-                    handler->SendSysMessage("Usage: .botcmd encounter start <assassin|watcher|skirmish|ambush|bounty|nemesis|duel|caravan|deserter|hunter_prey|rival_party|rare_hunter|mystery> [playerNameOrGuid]");
+                    handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd encounter start <assassin|watcher|skirmish|ambush|bounty|nemesis|duel|caravan|deserter|hunter_prey|rival_party|rare_hunter|mystery> [playerNameOrGuid]"));
                 return true;
             }
 
@@ -1673,7 +1674,7 @@ public:
             if (!targetPlayer)
             {
                 if (handler)
-                    handler->SendSysMessage("DynamicEncounters: target/anchor player not found online.");
+                    handler->SendSysMessage(BotStrings::Tr("DynamicEncounters: target/anchor player not found online."));
                 return true;
             }
 
@@ -1685,7 +1686,7 @@ public:
         }
 
         if (handler)
-            handler->SendSysMessage("Usage: .botcmd encounter <status|list|bot|validate|memory|start|stop|debug|cooldown|reload>");
+            handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd encounter <status|list|bot|validate|memory|start|stop|debug|cooldown|reload>"));
         return true;
     }
 
@@ -1700,10 +1701,10 @@ public:
         {
             if (handler)
             {
-                handler->PSendSysMessage("BotDialogue: pools active beats={}, debug={}",
+                handler->PSendSysMessage(BotStrings::Tr("BotDialogue: pools active beats={}, debug={}"),
                     sBotDialogueMgr.GetPool().BeatCount(),
-                    sBotDialogueMgr.IsDebugLogging() ? "ON" : "OFF");
-                handler->SendSysMessage("Usage: .botcmd dialogue <reload|debug on/off|say <beat>|status>");
+                    sBotDialogueMgr.IsDebugLogging() ? "开" : "关");
+                handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd dialogue <reload|debug on/off|say <beat>|status>"));
             }
             return true;
         }
@@ -1712,7 +1713,7 @@ public:
         {
             sBotDialogueMgr.LoadAllData();
             if (handler)
-                handler->PSendSysMessage("BotDialogue: reloaded data pools. Total active beats: {}",
+                handler->PSendSysMessage(BotStrings::Tr("BotDialogue: reloaded data pools. Total active beats: {}"),
                     sBotDialogueMgr.GetPool().BeatCount());
             return true;
         }
@@ -1724,7 +1725,7 @@ public:
             bool enable = (toggle == "1" || toggle == "on" || toggle == "true");
             sBotDialogueMgr.SetDebugLogging(enable);
             if (handler)
-                handler->PSendSysMessage("BotDialogue: debug logging {}", enable ? "ENABLED" : "DISABLED");
+                handler->PSendSysMessage(BotStrings::Tr("BotDialogue: debug logging {}"), enable ? "已开启" : "已关闭");
             return true;
         }
 
@@ -1736,7 +1737,7 @@ public:
             if (beat == DialogueBeat::None)
             {
                 if (handler)
-                    handler->PSendSysMessage("BotDialogue: unknown beat '{}'", beatStr);
+                    handler->PSendSysMessage(BotStrings::Tr("BotDialogue: unknown beat '{}'"), beatStr);
                 return true;
             }
 
@@ -1749,7 +1750,7 @@ public:
             if (!speaker)
             {
                 if (handler)
-                    handler->SendSysMessage("BotDialogue: select a bot or player first.");
+                    handler->SendSysMessage(BotStrings::Tr("BotDialogue: select a bot or player first."));
                 return true;
             }
 
@@ -1757,15 +1758,16 @@ public:
             ctx.speaker = speaker;
             ctx.channel = DialogueChannel::Say;
             ctx.priority = DialoguePriority::High;
+            ctx.listener = handler ? handler->GetPlayer() : nullptr;
 
             bool ok = sBotDialogueMgr.Emit(beat, ctx, GameTime::GetGameTimeMS().count());
             if (handler)
-                handler->PSendSysMessage("BotDialogue: emit beat '{}' -> {}", beatStr, ok ? "SUCCESS" : "SUPPRESSED");
+                handler->PSendSysMessage(BotStrings::Tr("BotDialogue: emit beat '{}' -> {}"), beatStr, ok ? "成功" : "被抑制");
             return true;
         }
 
         if (handler)
-            handler->SendSysMessage("Usage: .botcmd dialogue <reload|debug on/off|say <beat>|status>");
+            handler->SendSysMessage(BotStrings::Tr("Usage: .botcmd dialogue <reload|debug on/off|say <beat>|status>"));
         return true;
     }
 };

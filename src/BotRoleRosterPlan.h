@@ -114,11 +114,11 @@ inline Plan PlanAssignments(std::vector<Candidate> const& candidates, uint32 wan
     plan.dps = place(Role::Dps, wantDps);
 
     if (plan.tanks < wantTanks)
-        plan.notes.push_back("tank shortfall: wanted " + std::to_string(wantTanks) + ", placed " + std::to_string(plan.tanks));
+        plan.notes.push_back("坦克不足：需要 " + std::to_string(wantTanks) + "，已排入 " + std::to_string(plan.tanks));
     if (plan.healers < wantHealers)
-        plan.notes.push_back("healer shortfall: wanted " + std::to_string(wantHealers) + ", placed " + std::to_string(plan.healers));
+        plan.notes.push_back("治疗不足：需要 " + std::to_string(wantHealers) + "，已排入 " + std::to_string(plan.healers));
     if (plan.dps < wantDps)
-        plan.notes.push_back("dps shortfall: wanted " + std::to_string(wantDps) + ", placed " + std::to_string(plan.dps));
+        plan.notes.push_back("输出不足：需要 " + std::to_string(wantDps) + "，已排入 " + std::to_string(plan.dps));
 
     for (size_t i = 0; i < sorted.size(); ++i)
         if (!used[i])

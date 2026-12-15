@@ -1,4 +1,5 @@
 #include "BotPerformance.h"
+#include "BotStrings.h"
 #include "BotScheduling.h"
 #include "BotWorkBudget.h"
 #include "training/TrainingArenaManager.h"
@@ -515,7 +516,7 @@ void BotMgr::AdoptLegacyBotAccounts(ChatHandler* handler, bool confirm)
     if (!result)
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: no legacy accounts match the configured prefix; nothing to adopt.");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: no legacy accounts match the configured prefix; nothing to adopt."));
         return;
     }
 
@@ -555,18 +556,18 @@ void BotMgr::AdoptLegacyBotAccounts(ChatHandler* handler, bool confirm)
 
     if (confirm)
     {
-        handler->PSendSysMessage("BotMgr: adopted {} of {} matching legacy bot account(s); {} skipped (already "
-            "registered, not module-created, or the invoking account).", adopted, matched, skipped);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: adopted {} of {} matching legacy bot account(s); {} skipped (already "
+            "registered, not module-created, or the invoking account)."), adopted, matched, skipped);
         return;
     }
 
-    handler->PSendSysMessage("BotMgr: dry run - {} account(s) match the prefix and are not registered yet, {} skipped.",
+    handler->PSendSysMessage(BotStrings::Tr("BotMgr: dry run - {} account(s) match the prefix and are not registered yet, {} skipped."),
         matched, skipped);
     for (std::string const& line : preview)
         handler->PSendSysMessage("  {}", line);
     if (matched > preview.size())
-        handler->PSendSysMessage("  ... and {} more.", matched - preview.size());
-    handler->SendSysMessage("BotMgr: pass 'confirm' to register these accounts ('.botcmd adoptbots confirm').");
+        handler->PSendSysMessage(BotStrings::Tr("  ... and {} more."), matched - preview.size());
+    handler->SendSysMessage(BotStrings::Tr("BotMgr: pass 'confirm' to register these accounts ('.botcmd adoptbots confirm')."));
 }
 
 BotMgr* BotMgr::instance()
@@ -795,7 +796,7 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
     if (!BotsEnabled())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
         return;
     }
 
@@ -806,25 +807,25 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
     // FindBotPlayer still returns the first: native targeted casts then lose it.
     if (WorldSession* existing = FindBotSession(charLowGuid))
     {
-        if (handler) handler->PSendSysMessage("BotMgr: guid {} is already logged in; reusing its companion session.", charLowGuid);
+        if (handler) handler->PSendSysMessage(BotStrings::Tr("BotMgr: guid {} is already logged in; reusing its companion session."), charLowGuid);
         if (onReady) onReady(existing->GetPlayer());
         return;
     }
     if (auto pending = _pendingBotLogins.find(charLowGuid); pending != _pendingBotLogins.end())
     {
         if (onReady) pending->second.push_back(std::move(onReady));
-        if (handler) handler->PSendSysMessage("BotMgr: login for guid {} is already pending.", charLowGuid);
+        if (handler) handler->PSendSysMessage(BotStrings::Tr("BotMgr: login for guid {} is already pending."), charLowGuid);
         return;
     }
     uint32 const benchmarkCap = sConfigMgr->GetOption<uint32>("CoaBots.Benchmark.MaxOnline", 0);
     if (benchmarkCap && _botSessions.size() >= benchmarkCap)
     {
-        if (handler) handler->SendSysMessage("Benchmark population cap reached");
+        if (handler) handler->SendSysMessage(BotStrings::Tr("Benchmark population cap reached"));
         return;
     }
     if (ObjectAccessor::FindPlayer(playerGuid))
     {
-        if (handler) handler->PSendSysMessage("BotMgr: guid {} is already online outside the companion manager.", charLowGuid);
+        if (handler) handler->PSendSysMessage(BotStrings::Tr("BotMgr: guid {} is already online outside the companion manager."), charLowGuid);
         return;
     }
 
@@ -832,7 +833,7 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
     if (!accountId)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no character with guid {} found in the character cache.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no character with guid {} found in the character cache."), charLowGuid);
         return;
     }
 
@@ -853,8 +854,8 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
             "BotMgr: refused to spawn character {} as a companion: class {} is excluded from the companion pool.",
             charLowGuid, uint32(spawnClass));
         if (handler)
-            handler->PSendSysMessage("BotMgr: character guid {} is class {}, which is excluded from the companion "
-                                     "pool; refusing to spawn it.", charLowGuid, uint32(spawnClass));
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: character guid {} is class {}, which is excluded from the companion "
+                                     "pool; refusing to spawn it."), charLowGuid, uint32(spawnClass));
         return;
     }
 
@@ -868,8 +869,8 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
             "[botguard] refused to spawn character {} (account {}) as a companion: the account is not a registered "
             "companion account.", charLowGuid, accountId);
         if (handler)
-            handler->PSendSysMessage("BotMgr: character guid {} belongs to account {}, which is not a registered companion "
-                "account; refusing to drive it as a bot.", charLowGuid, accountId);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: character guid {} belongs to account {}, which is not a registered companion "
+                "account; refusing to drive it as a bot."), charLowGuid, accountId);
         return;
     }
 
@@ -881,8 +882,8 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
             "[botguard] refused to spawn character {} (account {}): the account already has a live client session.",
             charLowGuid, accountId);
         if (handler)
-            handler->PSendSysMessage("BotMgr: account {} already has a live client session; refusing to spawn character "
-                "{} as a companion.", accountId, charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: account {} already has a live client session; refusing to spawn character "
+                "{} as a companion."), accountId, charLowGuid);
         return;
     }
 
@@ -970,7 +971,7 @@ void BotMgr::SpawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler, std
         });
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: login query issued for guid {}, watch the server log for the result.", charLowGuid);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: login query issued for guid {}, watch the server log for the result."), charLowGuid);
 }
 
 namespace
@@ -1631,7 +1632,7 @@ void BotMgr::AcceptInvite(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {} (spawn it first).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {} (spawn it first)."), charLowGuid);
         return;
     }
 
@@ -1639,7 +1640,7 @@ void BotMgr::AcceptInvite(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet (login still pending?).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet (login still pending?)."), charLowGuid);
         return;
     }
 
@@ -1653,7 +1654,7 @@ void BotMgr::AcceptInvite(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     DoAcceptInvite(session);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: accept-invite issued for bot '{}', check .group list to confirm.", bot->GetName());
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: accept-invite issued for bot '{}', check .group list to confirm."), bot->GetName());
 }
 
 void BotMgr::AcceptGuildInvite(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
@@ -1662,7 +1663,7 @@ void BotMgr::AcceptGuildInvite(ObjectGuid::LowType charLowGuid, ChatHandler* han
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {} (spawn it first).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {} (spawn it first)."), charLowGuid);
         return;
     }
 
@@ -1670,14 +1671,14 @@ void BotMgr::AcceptGuildInvite(ObjectGuid::LowType charLowGuid, ChatHandler* han
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet (login still pending?).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet (login still pending?)."), charLowGuid);
         return;
     }
 
     if (bot->GetGuildId() != 0)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is already in a guild (id {}, '{}').",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is already in a guild (id {}, '{}')."),
                 bot->GetName(), bot->GetGuildId(), bot->GetGuildName());
         return;
     }
@@ -1694,10 +1695,10 @@ void BotMgr::AcceptGuildInvite(ObjectGuid::LowType charLowGuid, ChatHandler* han
     if (handler)
     {
         if (bot->GetGuildId() != 0)
-            handler->PSendSysMessage("BotMgr: accept-guild-invite succeeded for bot '{}', joined guild '{}' (id {}).",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: accept-guild-invite succeeded for bot '{}', joined guild '{}' (id {})."),
                 bot->GetName(), bot->GetGuildName(), bot->GetGuildId());
         else
-            handler->PSendSysMessage("BotMgr: accept-guild-invite failed for bot '{}'.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: accept-guild-invite failed for bot '{}'."), bot->GetName());
     }
 }
 
@@ -1707,7 +1708,7 @@ void BotMgr::GuildInvite(ObjectGuid::LowType charLowGuid, std::string const& tar
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {} (spawn it first).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {} (spawn it first)."), charLowGuid);
         return;
     }
 
@@ -1715,7 +1716,7 @@ void BotMgr::GuildInvite(ObjectGuid::LowType charLowGuid, std::string const& tar
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet (login still pending?).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet (login still pending?)."), charLowGuid);
         return;
     }
 
@@ -1723,14 +1724,14 @@ void BotMgr::GuildInvite(ObjectGuid::LowType charLowGuid, std::string const& tar
     if (!guild)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is not in a guild.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is not in a guild."), bot->GetName());
         return;
     }
 
     guild->HandleInviteMember(session, targetName);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: guild invite for '{}' issued by '{}' (guild '{}').",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: guild invite for '{}' issued by '{}' (guild '{}')."),
             targetName, bot->GetName(), guild->GetName());
 }
 
@@ -1740,7 +1741,7 @@ void BotMgr::GuildCreate(ObjectGuid::LowType charLowGuid, std::string const& gui
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {} (spawn it first).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {} (spawn it first)."), charLowGuid);
         return;
     }
 
@@ -1748,14 +1749,14 @@ void BotMgr::GuildCreate(ObjectGuid::LowType charLowGuid, std::string const& gui
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet."), charLowGuid);
         return;
     }
 
     if (bot->GetGuildId())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is already in guild '{}' (id {}).",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is already in guild '{}' (id {})."),
                 bot->GetName(), bot->GetGuildName(), bot->GetGuildId());
         return;
     }
@@ -1763,14 +1764,14 @@ void BotMgr::GuildCreate(ObjectGuid::LowType charLowGuid, std::string const& gui
     if (guildName.empty())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: guild name cannot be empty.");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guild name cannot be empty."));
         return;
     }
 
     if (sGuildMgr->GetGuildByName(guildName))
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: guild with name '{}' already exists.", guildName);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guild with name '{}' already exists."), guildName);
         return;
     }
 
@@ -1779,7 +1780,7 @@ void BotMgr::GuildCreate(ObjectGuid::LowType charLowGuid, std::string const& gui
     {
         delete guild;
         if (handler)
-            handler->PSendSysMessage("BotMgr: failed to create guild '{}' for bot '{}'.", guildName, bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: failed to create guild '{}' for bot '{}'."), guildName, bot->GetName());
         return;
     }
 
@@ -1787,7 +1788,7 @@ void BotMgr::GuildCreate(ObjectGuid::LowType charLowGuid, std::string const& gui
     EnsureBotBankRights(bot, guild);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' created guild '{}' (id {}).",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' created guild '{}' (id {})."),
             bot->GetName(), guild->GetName(), guild->GetId());
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' created guild '{}' (id {}).",
         bot->GetName(), guild->GetName(), guild->GetId());
@@ -1799,7 +1800,7 @@ uint32 BotMgr::GuildDepositItem(ObjectGuid::LowType charLowGuid, uint32 itemEntr
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return 0;
     }
 
@@ -1807,7 +1808,7 @@ uint32 BotMgr::GuildDepositItem(ObjectGuid::LowType charLowGuid, uint32 itemEntr
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet."), charLowGuid);
         return 0;
     }
 
@@ -1816,7 +1817,7 @@ uint32 BotMgr::GuildDepositItem(ObjectGuid::LowType charLowGuid, uint32 itemEntr
     if (BotAI::IsProfessionTool(sObjectMgr->GetItemTemplate(itemEntry)))
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' keeps its profession tools; item {} was not deposited.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' keeps its profession tools; item {} was not deposited."),
                 bot->GetName(), itemEntry);
         return 0;
     }
@@ -1825,7 +1826,7 @@ uint32 BotMgr::GuildDepositItem(ObjectGuid::LowType charLowGuid, uint32 itemEntr
     if (!guild)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is not in a guild.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is not in a guild."), bot->GetName());
         return 0;
     }
 
@@ -1834,7 +1835,7 @@ uint32 BotMgr::GuildDepositItem(ObjectGuid::LowType charLowGuid, uint32 itemEntr
     if (guild->GetPurchasedTabsSize() == 0)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: guild '{}' has no bank tabs.", guild->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guild '{}' has no bank tabs."), guild->GetName());
         return 0;
     }
 
@@ -1934,10 +1935,10 @@ uint32 BotMgr::GuildDepositItem(ObjectGuid::LowType charLowGuid, uint32 itemEntr
     if (handler)
     {
         if (totalDeposited > 0)
-            handler->PSendSysMessage("BotMgr: bot '{}' deposited {}x item {} into guild bank.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' deposited {}x item {} into guild bank."),
                 bot->GetName(), totalDeposited, itemEntry);
         else
-            handler->PSendSysMessage("BotMgr: bot '{}' has no item {} in inventory to deposit.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' has no item {} in inventory to deposit."),
                 bot->GetName(), itemEntry);
     }
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' deposited {}x item {} into guild bank (guild '{}').",
@@ -1968,7 +1969,7 @@ uint32 BotMgr::GuildWithdrawItem(ObjectGuid::LowType charLowGuid, uint32 itemEnt
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return 0;
     }
 
@@ -1976,7 +1977,7 @@ uint32 BotMgr::GuildWithdrawItem(ObjectGuid::LowType charLowGuid, uint32 itemEnt
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet."), charLowGuid);
         return 0;
     }
 
@@ -1984,7 +1985,7 @@ uint32 BotMgr::GuildWithdrawItem(ObjectGuid::LowType charLowGuid, uint32 itemEnt
     if (!guild)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is not in a guild.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is not in a guild."), bot->GetName());
         return 0;
     }
 
@@ -2014,10 +2015,10 @@ uint32 BotMgr::GuildWithdrawItem(ObjectGuid::LowType charLowGuid, uint32 itemEnt
     if (handler)
     {
         if (totalWithdrawn > 0)
-            handler->PSendSysMessage("BotMgr: bot '{}' withdrew {}x item {} from guild bank.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' withdrew {}x item {} from guild bank."),
                 bot->GetName(), totalWithdrawn, itemEntry);
         else
-            handler->PSendSysMessage("BotMgr: item {} not found in guild bank (or no withdraw rights).", itemEntry);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: item {} not found in guild bank (or no withdraw rights)."), itemEntry);
     }
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: bot '{}' withdrew {}x item {} from guild bank (guild '{}').",
         bot->GetName(), totalWithdrawn, itemEntry, guild->GetName());
@@ -2037,7 +2038,7 @@ void BotMgr::GuildDepositMoney(ObjectGuid::LowType charLowGuid, uint32 copper, C
     if (!guild)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is not in a guild.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is not in a guild."), bot->GetName());
         return;
     }
 
@@ -2047,13 +2048,13 @@ void BotMgr::GuildDepositMoney(ObjectGuid::LowType charLowGuid, uint32 copper, C
     if (copper == 0)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' has no money to deposit.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' has no money to deposit."), bot->GetName());
         return;
     }
 
     guild->HandleMemberDepositMoney(session, copper);
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' deposited {} copper into guild bank.", bot->GetName(), copper);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' deposited {} copper into guild bank."), bot->GetName(), copper);
 }
 
 void BotMgr::GuildWithdrawMoney(ObjectGuid::LowType charLowGuid, uint32 copper, ChatHandler* handler)
@@ -2068,7 +2069,7 @@ void BotMgr::GuildWithdrawMoney(ObjectGuid::LowType charLowGuid, uint32 copper, 
     if (!guild)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is not in a guild.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is not in a guild."), bot->GetName());
         return;
     }
 
@@ -2078,9 +2079,9 @@ void BotMgr::GuildWithdrawMoney(ObjectGuid::LowType charLowGuid, uint32 copper, 
     if (handler)
     {
         if (ok)
-            handler->PSendSysMessage("BotMgr: bot '{}' withdrew {} copper from guild bank.", bot->GetName(), copper);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' withdrew {} copper from guild bank."), bot->GetName(), copper);
         else
-            handler->PSendSysMessage("BotMgr: failed to withdraw {} copper (not enough funds or limit reached).", copper);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: failed to withdraw {} copper (not enough funds or limit reached)."), copper);
     }
 }
 
@@ -2116,21 +2117,21 @@ void BotMgr::GuildGather(ObjectGuid::LowType charLowGuid, uint32 itemEntry, uint
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return;
     }
     Player* bot = session->GetPlayer();
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet."), charLowGuid);
         return;
     }
     Guild* guild = bot->GetGuild();
     if (!guild)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is not in a guild.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is not in a guild."), bot->GetName());
         return;
     }
 
@@ -2150,7 +2151,7 @@ void BotMgr::GuildGather(ObjectGuid::LowType charLowGuid, uint32 itemEntry, uint
     if (deposited >= targetCount)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: guildgather complete -- bot '{}' deposited all {}x item {} immediately from inventory.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: guildgather complete -- bot '{}' deposited all {}x item {} immediately from inventory."),
                 bot->GetName(), deposited, itemEntry);
         _guildGatherOrders.erase(bot->GetGUID());
         DeleteGuildGatherOrder(bot->GetGUID());
@@ -2184,7 +2185,7 @@ void BotMgr::GuildGather(ObjectGuid::LowType charLowGuid, uint32 itemEntry, uint
     SaveGuildGatherOrder(bot->GetGUID(), order);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: guildgather order placed for bot '{}': need {}x item {} (already deposited {}x).",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: guildgather order placed for bot '{}': need {}x item {} (already deposited {}x)."),
             bot->GetName(), remaining, itemEntry, deposited);
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: guildgather order for bot '{}': item {} need {} (already deposited {}).",
         bot->GetName(), itemEntry, remaining, deposited);
@@ -2196,7 +2197,7 @@ void BotMgr::GatherOrder(ObjectGuid::LowType requesterCharLowGuid, uint32 itemEn
     if (!requester)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no online player with guid {} found.", requesterCharLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), requesterCharLowGuid);
         return;
     }
 
@@ -2204,7 +2205,7 @@ void BotMgr::GatherOrder(ObjectGuid::LowType requesterCharLowGuid, uint32 itemEn
     if (!guildId)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: '{}' is not in a guild -- gather orders only look at guild-mate bots.", requester->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: '{}' is not in a guild -- gather orders only look at guild-mate bots."), requester->GetName());
         return;
     }
 
@@ -2229,7 +2230,7 @@ void BotMgr::GatherOrder(ObjectGuid::LowType requesterCharLowGuid, uint32 itemEn
     if (!chosen)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no online guild-mate bot found to gather item {}.", itemEntry);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online guild-mate bot found to gather item {}."), itemEntry);
         return;
     }
 
@@ -2365,7 +2366,7 @@ void BotMgr::CraftOrder(ObjectGuid::LowType requesterCharLowGuid, uint32 itemEnt
     if (!requester)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no online player with guid {} found.", requesterCharLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), requesterCharLowGuid);
         return;
     }
 
@@ -2373,7 +2374,7 @@ void BotMgr::CraftOrder(ObjectGuid::LowType requesterCharLowGuid, uint32 itemEnt
     if (!guildId)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: '{}' is not in a guild -- crafting orders only look at guild-mate bots.", requester->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: '{}' is not in a guild -- crafting orders only look at guild-mate bots."), requester->GetName());
         return;
     }
 
@@ -2382,7 +2383,7 @@ void BotMgr::CraftOrder(ObjectGuid::LowType requesterCharLowGuid, uint32 itemEnt
     if (recipeItr == index.end())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no known recipe produces item {}.", itemEntry);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no known recipe produces item {}."), itemEntry);
         return;
     }
 
@@ -2417,14 +2418,14 @@ void BotMgr::CraftOrder(ObjectGuid::LowType requesterCharLowGuid, uint32 itemEnt
     if (!crafter)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no online guild-mate bot knows a recipe for item {}.", itemEntry);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online guild-mate bot knows a recipe for item {}."), itemEntry);
         return;
     }
 
     _craftOrders[crafter->GetGUID()] = { requester->GetGUID(), chosenSpell, itemEntry, count };
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: craft order placed -- bot '{}' will craft {}x item {} for '{}' (spell {}).",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: craft order placed -- bot '{}' will craft {}x item {} for '{}' (spell {})."),
             crafter->GetName(), count, itemEntry, requester->GetName(), chosenSpell);
     LOG_INFO("module.coa-playerbots", "BotMgr: craft order placed -- bot '{}' crafting {}x item {} for '{}' (spell {}).",
         crafter->GetName(), count, itemEntry, requester->GetName(), chosenSpell);
@@ -2644,14 +2645,14 @@ void BotMgr::DumpRecipeCoverage(ChatHandler* handler) const
             itemsUnresolvedSkillLine.insert(itemEntry);
     }
 
-    handler->PSendSysMessage("BotMgr: recipe coverage across {} online bot(s) (live sSpellMgr/HasSpell data, not the stale spell_dbc SQL export):", uint32(bots.size()));
+    handler->PSendSysMessage(BotStrings::Tr("BotMgr: recipe coverage across {} online bot(s) (live sSpellMgr/HasSpell data, not the stale spell_dbc SQL export):"), uint32(bots.size()));
     for (ProfessionSkillEntry const& entry : PROFESSION_SKILLS)
     {
         auto itr = itemsBySkillLine.find(entry.skillId);
         uint32 count = itr != itemsBySkillLine.end() ? uint32(itr->second.size()) : 0;
-        handler->PSendSysMessage("  {}: {} distinct craftable item(s)", entry.name, count);
+        handler->PSendSysMessage(BotStrings::Tr("  {}: {} distinct craftable item(s)"), entry.name, count);
     }
-    handler->PSendSysMessage("  (custom/unresolved skill line): {} distinct craftable item(s)", uint32(itemsUnresolvedSkillLine.size()));
+    handler->PSendSysMessage(BotStrings::Tr("  (custom/unresolved skill line): {} distinct craftable item(s)"), uint32(itemsUnresolvedSkillLine.size()));
 }
 
 // Called from Update() every tick, same cadence as the guildgather order drain. Casts are
@@ -2767,7 +2768,7 @@ void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetNa
     if (!session)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {} (spawn it first).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {} (spawn it first)."), charLowGuid);
         return;
     }
 
@@ -2775,7 +2776,7 @@ void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetNa
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot session for guid {} has no Player yet (login still pending?).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot session for guid {} has no Player yet (login still pending?)."), charLowGuid);
         return;
     }
 
@@ -2795,7 +2796,7 @@ void BotMgr::Invite(ObjectGuid::LowType charLowGuid, std::string const& targetNa
     session->HandleGroupInviteOpcode(packet);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: '{}' invited '{}' -- check .botcmd acceptinvite on the target if it's another bot.", bot->GetName(), targetName);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: '{}' invited '{}' -- check .botcmd acceptinvite on the target if it's another bot."), bot->GetName(), targetName);
 }
 
 void BotMgr::Kill(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
@@ -2805,21 +2806,21 @@ void BotMgr::Kill(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {} (spawn it first).", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {} (spawn it first)."), charLowGuid);
         return;
     }
 
     if (!bot->IsAlive())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: bot '{}' is already dead.", bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is already dead."), bot->GetName());
         return;
     }
 
     Unit::Kill(bot, bot);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' killed.", bot->GetName());
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' killed."), bot->GetName());
 }
 
 void BotMgr::DespawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
@@ -2833,7 +2834,7 @@ void BotMgr::DespawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (itr == _botSessions.end())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return;
     }
 
@@ -2866,7 +2867,7 @@ void BotMgr::DespawnBot(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
 
     LOG_INFO("module.coa-playerbots", "BotMgr: despawned bot '{}' (guid {}).", name, charLowGuid);
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' despawned.", name);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' despawned."), name);
 }
 
 uint32 BotMgr::LogoutAllBots()
@@ -2909,7 +2910,7 @@ void BotMgr::PurgeCustomRaceBots(ChatHandler* handler)
     if (accountIds.empty())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: deleted 0 custom race bot(s).");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: deleted 0 custom race bot(s)."));
         return;
     }
     std::ostringstream accountIdList;
@@ -2936,7 +2937,7 @@ void BotMgr::PurgeCustomRaceBots(ChatHandler* handler)
     }
     LOG_INFO("module.coa-playerbots", "BotMgr: deleted {} custom race bot(s).", deleted);
     if (handler)
-        handler->PSendSysMessage("BotMgr: deleted {} custom race bot(s).", deleted);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: deleted {} custom race bot(s)."), deleted);
 }
 
 void BotMgr::PurgeAllBots(ChatHandler* handler)
@@ -2959,7 +2960,7 @@ void BotMgr::PurgeAllBots(ChatHandler* handler)
     if (accountIds.empty())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no bot-hosting accounts found, nothing to purge.");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no bot-hosting accounts found, nothing to purge."));
         return;
     }
 
@@ -3003,8 +3004,8 @@ void BotMgr::PurgeAllBots(ChatHandler* handler)
         deleted, deletedAccounts);
     BotSpawn::ResetAccountLookupCache();
     if (handler)
-        handler->PSendSysMessage("BotMgr: purged {} bot character(s) and {} bot account(s). Use .botcmd spawnrandom or "
-            ".botcmd spawnleveled to create a fresh population.", deleted, deletedAccounts);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: purged {} bot character(s) and {} bot account(s). Use .botcmd spawnrandom or "
+            ".botcmd spawnleveled to create a fresh population."), deleted, deletedAccounts);
 }
 
 void BotMgr::ListAuras(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
@@ -3013,22 +3014,22 @@ void BotMgr::ListAuras(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!target)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no online player with guid {} found.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), charLowGuid);
         return;
     }
 
     if (handler)
     {
-        handler->PSendSysMessage("BotMgr: auras on '{}' (guid {}), health {}/{} (mana {}/{}):",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: auras on '{}' (guid {}), health {}/{} (mana {}/{}):"),
             target->GetName(), charLowGuid,
             target->GetHealth(), target->GetMaxHealth(),
             target->GetPower(POWER_MANA), target->GetMaxPower(POWER_MANA));
-        handler->PSendSysMessage("  Intellect={:.2f} Spirit={:.2f} manaRegenFlat={:.4f} manaRegenInterruptedFlat={:.4f} inCombat={}",
+        handler->PSendSysMessage(BotStrings::Tr("  Intellect={:.2f} Spirit={:.2f} manaRegenFlat={:.4f} manaRegenInterruptedFlat={:.4f} inCombat={}"),
             target->GetStat(STAT_INTELLECT), target->GetStat(STAT_SPIRIT),
             target->GetFloatValue(static_cast<uint16>(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER) + AsUnderlyingType(POWER_MANA)),
             target->GetFloatValue(static_cast<uint16>(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER) + AsUnderlyingType(POWER_MANA)),
             target->IsInCombat());
-        handler->PSendSysMessage("  meleeCrit={:.4f}% offhandCrit={:.4f}% rangedCrit={:.4f}% expertise={} offhandExpertise={} ratingMultCritMelee={:.4f}",
+        handler->PSendSysMessage(BotStrings::Tr("  meleeCrit={:.4f}% offhandCrit={:.4f}% rangedCrit={:.4f}% expertise={} offhandExpertise={} ratingMultCritMelee={:.4f}"),
             target->GetFloatValue(PLAYER_CRIT_PERCENTAGE),
             target->GetFloatValue(PLAYER_OFFHAND_CRIT_PERCENTAGE),
             target->GetFloatValue(PLAYER_RANGED_CRIT_PERCENTAGE),
@@ -3036,9 +3037,9 @@ void BotMgr::ListAuras(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
             target->GetUInt32Value(PLAYER_OFFHAND_EXPERTISE),
             target->GetRatingMultiplier(CR_CRIT_MELEE));
         Item* rangedWeapon = target->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
-        handler->PSendSysMessage("  rangedWeaponEquipped={} mainWeaponEquipped={}",
-            rangedWeapon ? "yes" : "no",
-            target->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) ? "yes" : "no");
+        handler->PSendSysMessage(BotStrings::Tr("  rangedWeaponEquipped={} mainWeaponEquipped={}"),
+            rangedWeapon ? "是" : "否",
+            target->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) ? "是" : "否");
     }
 
     uint32 count = 0;
@@ -3049,17 +3050,17 @@ void BotMgr::ListAuras(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
         bool preventsRegen = aura->HasEffectType(SPELL_AURA_PREVENT_REGENERATE_POWER);
 
         if (handler)
-            handler->PSendSysMessage("  [{}] '{}' stacks={} duration={}ms{}",
+            handler->PSendSysMessage(BotStrings::Tr("  [{}] '{}' stacks={} duration={}ms{}"),
                 spellId,
                 spellInfo->SpellName[handler->GetSessionDbcLocale()],
                 aura->GetStackAmount(),
                 aura->GetDuration(),
-                preventsRegen ? " <-- PREVENT_REGENERATE_POWER" : "");
+                preventsRegen ? " <- 阻止法力回复" : "");
         ++count;
     }
 
     if (count == 0 && handler)
-        handler->PSendSysMessage("  (no auras)");
+        handler->PSendSysMessage(BotStrings::Tr("  (no auras)"));
 
     LOG_INFO("module.coa-playerbots", "BotMgr: ListAuras dumped {} auras for '{}' (guid {}).", count, target->GetName(), charLowGuid);
 }
@@ -3070,7 +3071,7 @@ void BotMgr::RunChatCommand(ObjectGuid::LowType charLowGuid, std::string const& 
     if (!target)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no online player with guid {} found.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), charLowGuid);
         return;
     }
 
@@ -3078,7 +3079,7 @@ void BotMgr::RunChatCommand(ObjectGuid::LowType charLowGuid, std::string const& 
     bool result = asPlayer.ParseCommands(command);
 
     if (handler)
-        handler->PSendSysMessage("BotMgr: ran '{}' as '{}', ParseCommands returned {}.", command, target->GetName(), result);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: ran '{}' as '{}', ParseCommands returned {}."), command, target->GetName(), result);
 }
 
 void BotMgr::HasSpells(ObjectGuid::LowType charLowGuid, std::vector<uint32> const& spellIds, ChatHandler* handler)
@@ -3087,7 +3088,7 @@ void BotMgr::HasSpells(ObjectGuid::LowType charLowGuid, std::vector<uint32> cons
     if (!target)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no online player with guid {} found.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no online player with guid {} found."), charLowGuid);
         return;
     }
 
@@ -3095,7 +3096,7 @@ void BotMgr::HasSpells(ObjectGuid::LowType charLowGuid, std::vector<uint32> cons
         return;
 
     for (uint32 spellId : spellIds)
-        handler->PSendSysMessage("  HasSpell({}) = {}", spellId, target->HasSpell(spellId));
+        handler->PSendSysMessage(BotStrings::Tr("  HasSpell({}) = {}"), spellId, target->HasSpell(spellId));
 }
 
 void BotMgr::AttackNearestHostile(ObjectGuid::LowType charLowGuid, float range, ChatHandler* handler)
@@ -3105,7 +3106,7 @@ void BotMgr::AttackNearestHostile(ObjectGuid::LowType charLowGuid, float range, 
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return;
     }
 
@@ -3127,7 +3128,7 @@ void BotMgr::AttackNearestHostile(ObjectGuid::LowType charLowGuid, float range, 
     if (!target)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no hostile unit found within {} yards of '{}'.", range, bot->GetName());
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no hostile unit found within {} yards of '{}'."), range, bot->GetName());
         return;
     }
 
@@ -3139,7 +3140,7 @@ void BotMgr::AttackNearestHostile(ObjectGuid::LowType charLowGuid, float range, 
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotMgr: Attack() on '{}' returned {}; GetVictim() is now {}; attackers count {}.",
         target->GetName(), attacked, bot->GetVictim() ? bot->GetVictim()->GetName() : "<null>", bot->getAttackers().size());
     if (handler)
-        handler->PSendSysMessage("BotMgr: bot '{}' is now attacking '{}' (Attack() returned {}).", bot->GetName(), target->GetName(), attacked);
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is now attacking '{}' (Attack() returned {})."), bot->GetName(), target->GetName(), attacked);
 }
 
 void BotMgr::SetRole(ObjectGuid::LowType charLowGuid, std::string const& roleName, ChatHandler* handler)
@@ -3149,7 +3150,7 @@ void BotMgr::SetRole(ObjectGuid::LowType charLowGuid, std::string const& roleNam
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return;
     }
 
@@ -3222,7 +3223,7 @@ void BotMgr::CheckRole(ObjectGuid::LowType charLowGuid, ChatHandler* handler)
     if (!bot)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return;
     }
 
@@ -3246,7 +3247,7 @@ void BotMgr::LearnSpecialization(ObjectGuid::LowType charLowGuid, uint32 specId,
         LOG_INFO("module.coa-playerbots", "BotMgr: LearnSpecialization requested spec {} for guid {}, but there is no active bot session -- dropped.",
             specId, charLowGuid);
         if (handler)
-            handler->PSendSysMessage("BotMgr: no active bot session for guid {}.", charLowGuid);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: no active bot session for guid {}."), charLowGuid);
         return;
     }
     LOG_INFO("module.coa-playerbots", "BotMgr: LearnSpecialization guid {} bot '{}' class {} level {} ruleset {} requested spec {} (active spec setting {}).",
@@ -4078,7 +4079,7 @@ void BotMgr::GearUpBot(Player* bot, ChatHandler* handler)
 
     BotSpawn::RepairGear(bot);
     if (handler)
-        handler->PSendSysMessage("Bot gear: repaired '{}' using level-appropriate equipment.", bot->GetName());
+        handler->PSendSysMessage(BotStrings::Tr("Bot gear: repaired '{}' using level-appropriate equipment."), bot->GetName());
 }
 
 void BotMgr::DoRollGreed(WorldSession* session, Roll* roll)

@@ -28,6 +28,59 @@ namespace
         using namespace std::chrono;
         return static_cast<uint32>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
     }
+
+#ifndef PLAYERBOT_TEST_HARNESS
+    // Map the client's DBC locale to the dialogue locale table. zhTW shares the
+    // simplified Chinese lines because the dialogue pools only ship one zh variant.
+    DialogueLocale LocaleFromClient(LocaleConstant locale)
+    {
+        switch (locale)
+        {
+            case LOCALE_ruRU: return DialogueLocale::RuRU;
+            case LOCALE_deDE: return DialogueLocale::DeDE;
+            case LOCALE_frFR: return DialogueLocale::FrFR;
+            case LOCALE_esES:
+            case LOCALE_esMX: return DialogueLocale::EsES;
+            case LOCALE_zhCN:
+            case LOCALE_zhTW: return DialogueLocale::ZhCN;
+            default: return DialogueLocale::EnUS;
+        }
+    }
+
+    // The first client that will hear the line decides the language: the explicit
+    // listener, then the speaker's own client, then any human in the speaker's
+    // party (party-wide callouts and chatter have no single listener).
+    DialogueLocale FindAudienceLocale(Player* listener, Player* speaker)
+    {
+        if (listener && listener->GetSession())
+            return LocaleFromClient(listener->GetSession()->GetSessionDbcLocale());
+
+        if (!speaker)
+            return DialogueLocale::EnUS;
+
+        if (speaker->GetSession())
+        {
+            DialogueLocale const own = LocaleFromClient(speaker->GetSession()->GetSessionDbcLocale());
+            if (own != DialogueLocale::EnUS)
+                return own;
+        }
+
+        if (Group* group = speaker->GetGroup())
+        {
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->GetSource();
+                if (!member || member == speaker || !member->GetSession())
+                    continue;
+                DialogueLocale const memberLocale = LocaleFromClient(member->GetSession()->GetSessionDbcLocale());
+                if (memberLocale != DialogueLocale::EnUS)
+                    return memberLocale;
+            }
+        }
+
+        return DialogueLocale::EnUS;
+    }
+#endif
 }
 
 BotDialogueManager& BotDialogueManager::Instance()
@@ -76,6 +129,23 @@ bool BotDialogueManager::Emit(DialogueBeat beat, DialogueContext const& inCtx, u
 
     DialogueContext ctx = inCtx;
 #ifndef PLAYERBOT_TEST_HARNESS
+    // Dialogue lines are shipped in several languages but the context defaults to EnUS.
+    // Follow the locale of the client that will actually hear the line (listener first,
+    // then the bot's own session) unless the caller already requested a locale.
+    if (ctx.requestedLocale == DialogueLocale::EnUS)
+    {
+        Player* listenerSource = ctx.listener;
+        Player* speakerSource = ctx.speaker;
+        if (!speakerSource && !ctx.speakerGuid.IsEmpty())
+            speakerSource = ObjectAccessor::FindConnectedPlayer(ctx.speakerGuid);
+        DialogueLocale const clientLocale = FindAudienceLocale(listenerSource, speakerSource);
+        if (clientLocale != DialogueLocale::EnUS)
+        {
+            ctx.requestedLocale = clientLocale;
+            if (ctx.serverDefaultLocale == DialogueLocale::EnUS)
+                ctx.serverDefaultLocale = clientLocale;
+        }
+    }
     if (ctx.speaker)
     {
         if (ctx.speakerGuid.IsEmpty())

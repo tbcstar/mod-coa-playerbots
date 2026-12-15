@@ -1,4 +1,5 @@
 #include "WorldBrain.h"
+#include "BotStrings.h"
 #include "BotScheduling.h"
 #include "BotWorkBudget.h"
 #include "engine/BotDebugLog.h"
@@ -887,18 +888,18 @@ namespace WorldBrain
             return;
 
         auto itr = _states.find(bot->GetGUID());
-        handler->PSendSysMessage("Bot '{}' (guid {}, level {}) map {} zone {} at ({:.0f}, {:.0f}, {:.0f}).", bot->GetName(),
+        handler->PSendSysMessage(BotStrings::Tr("Bot '{}' (guid {}, level {}) map {} zone {} at ({:.0f}, {:.0f}, {:.0f})."), bot->GetName(),
             bot->GetGUID().GetCounter(), uint32(bot->GetLevel()), bot->GetMapId(), bot->GetZoneId(), bot->GetPositionX(),
             bot->GetPositionY(), bot->GetPositionZ());
         if (itr == _states.end())
         {
-            handler->PSendSysMessage("  WorldBrain: no state yet (grouped, in combat, or not ticked idle since login).");
+            handler->PSendSysMessage(BotStrings::Tr("  WorldBrain: no state yet (grouped, in combat, or not ticked idle since login)."));
             return;
         }
 
         BrainState const& state = itr->second;
         uint32 now = NowMs();
-        handler->PSendSysMessage("  WorldGoal: {}{}", WorldGoalName(state.goal),
+        handler->PSendSysMessage(BotStrings::Tr("  WorldGoal: {}{}"), WorldGoalName(state.goal),
             state.suspended ? Acore::StringFormat(" (suspended: {})", SuspendReasonName(state.suspendReason)) : std::string());
 
         WorldTask const& task = state.task;
@@ -907,13 +908,13 @@ namespace WorldBrain
             // While paused the clocks stand still at pausedAtMs; show them as they will be on resume.
             uint32 clockNow = task.ClockNow(now);
             uint32 inPhase = PhaseElapsed(state);
-            handler->PSendSysMessage("  Task #{}: {} -- phase {} for {}, utility {:.0f} ({}){}", task.id, WorldTaskTypeName(task.type),
+            handler->PSendSysMessage(BotStrings::Tr("  Task #{}: {} -- phase {} for {}, utility {:.0f} ({}){}"), task.id, WorldTaskTypeName(task.type),
                 TaskPhaseName(task.phase), SecondsText(inPhase), task.utility, task.why,
                 task.paused ? Acore::StringFormat(", PAUSED for {} (clocks stopped)", SecondsText(now - task.pausedAtMs)) : std::string());
 
             uint32 budget = WorldExecutor::PhaseBudgetMs(state);
             PopulationGrid::BotStatus heat = PopulationHeatmap::StatusOf(bot->GetGUID());
-            handler->PSendSysMessage("  Clocks: phase budget {}; task deadline in {}. Heatmap: {}, {}.",
+            handler->PSendSysMessage(BotStrings::Tr("  Clocks: phase budget {}; task deadline in {}. Heatmap: {}, {}."),
                 budget ? Acore::StringFormat("{} of {} left", SecondsText(budget > inPhase ? budget - inPhase : 0), SecondsText(budget))
                        : std::string("none"),
                 SecondsText(task.deadlineMs > clockNow ? task.deadlineMs - clockNow : 0),
@@ -929,7 +930,7 @@ namespace WorldBrain
                     workable = QuestInteraction::Workable(bot, task.quest.questId, *info, &why) ? "; workable"
                         : Acore::StringFormat("; NOT workable: {}", why ? why : "?");
                 }
-                handler->PSendSysMessage("  Quest: {} - {} [{}{}]", task.quest.questId, quest ? quest->GetTitle() : "?",
+                handler->PSendSysMessage(BotStrings::Tr("  Quest: {} - {} [{}{}]"), task.quest.questId, quest ? quest->GetTitle() : "?",
                     QuestKB::DescribeQuest(task.quest.questId), workable);
             }
 
@@ -939,8 +940,8 @@ namespace WorldBrain
                 if (info && task.quest.objectiveIndex < info->objectives.size())
                 {
                     ObjectiveDef const& def = info->objectives[task.quest.objectiveIndex];
-                    handler->PSendSysMessage("  Objective {}: {} via '{}' -- progress {}/{} (target entry {}, item {}), {} attempts, {} dry "
-                        "of {}, {} target failures, {} bad areas{}", uint32(task.quest.objectiveIndex), ObjectiveTypeName(def.type),
+                    handler->PSendSysMessage(BotStrings::Tr("  Objective {}: {} via '{}' -- progress {}/{} (target entry {}, item {}), {} attempts, {} dry "
+                        "of {}, {} target failures, {} bad areas{}"), uint32(task.quest.objectiveIndex), ObjectiveTypeName(def.type),
                         QuestExecutor::HandlerName(task), ObjectiveCommon::CurrentCount(bot, task.quest.questId, def),
                         def.requiredCount, def.targetEntry, def.itemId, task.quest.attempts, task.quest.dryAttempts,
                         ObjectiveCommon::DryAttemptLimit(def), task.quest.retryCount, task.quest.badClusters,
@@ -950,13 +951,13 @@ namespace WorldBrain
                 if (ObjectiveArea const* area = ObjectiveAreas::Get(task.quest.selectedClusterId))
                 {
                     PopulationCell cell = PopulationHeatmap::Around(area->mapId, area->cx, area->cy);
-                    handler->PSendSysMessage("  Area {}: entry {}, {} spawns, radius {:.0f}, {:.0f} yd away -- crowd {} bots ({} incoming), "
-                        "{} assigned", area->id, area->entry, area->spawnCount, area->radius,
+                    handler->PSendSysMessage(BotStrings::Tr("  Area {}: entry {}, {} spawns, radius {:.0f}, {:.0f} yd away -- crowd {} bots ({} incoming), "
+                        "{} assigned"), area->id, area->entry, area->spawnCount, area->radius,
                         std::hypot(bot->GetPositionX() - area->x, bot->GetPositionY() - area->y), uint32(cell.activeBots),
                         uint32(cell.incomingBots), WorldReservations::Occupancy(ReservationKind::QuestCluster, area->id));
                 }
                 else if (task.quest.areaTriggerId)
-                    handler->PSendSysMessage("  Area trigger {} at ({:.0f}, {:.0f}), {:.0f} yd away.", task.quest.areaTriggerId, task.x,
+                    handler->PSendSysMessage(BotStrings::Tr("  Area trigger {} at ({:.0f}, {:.0f}), {:.0f} yd away."), task.quest.areaTriggerId, task.x,
                         task.y, std::hypot(bot->GetPositionX() - task.x, bot->GetPositionY() - task.y));
 
                 if (!task.quest.bundle.empty())
@@ -964,15 +965,15 @@ namespace WorldBrain
                     std::string bundle;
                     for (ObjectiveRef const& ref : task.quest.bundle)
                         bundle += Acore::StringFormat(" {}:{}", ref.questId, uint32(ref.objectiveIndex));
-                    handler->PSendSysMessage("  Bundled objectives:{}", bundle);
+                    handler->PSendSysMessage(BotStrings::Tr("  Bundled objectives:{}"), bundle);
                 }
             }
             else if (task.npcEntry)
-                handler->PSendSysMessage("  Quest npc: entry {} ({}), spawn {}, {:.0f} yd away.", task.npcEntry,
+                handler->PSendSysMessage(BotStrings::Tr("  Quest npc: entry {} ({}), spawn {}, {:.0f} yd away."), task.npcEntry,
                     task.npcIsGameObject ? "object" : "creature", task.npcSpawnId,
                     std::hypot(bot->GetPositionX() - task.x, bot->GetPositionY() - task.y));
             else
-                handler->PSendSysMessage("  Destination ({:.0f}, {:.0f}), {:.0f} yd away.", task.x, task.y,
+                handler->PSendSysMessage(BotStrings::Tr("  Destination ({:.0f}, {:.0f}), {:.0f} yd away."), task.x, task.y,
                     std::hypot(bot->GetPositionX() - task.x, bot->GetPositionY() - task.y));
 
             if (!task.quest.targetGuid.IsEmpty())
@@ -980,14 +981,14 @@ namespace WorldBrain
                 WorldObject* target = task.quest.targetGuid.IsGameObject()
                     ? static_cast<WorldObject*>(ObjectAccessor::GetGameObject(*bot, task.quest.targetGuid))
                     : static_cast<WorldObject*>(ObjectAccessor::GetCreature(*bot, task.quest.targetGuid));
-                handler->PSendSysMessage("  Reserved target: {} ({}{})", task.quest.targetGuid.ToString(),
+                handler->PSendSysMessage(BotStrings::Tr("  Reserved target: {} ({}{})"), task.quest.targetGuid.ToString(),
                     target ? target->GetName() : "not visible",
                     target ? Acore::StringFormat(", {:.0f} yd", bot->GetDistance(target)) : std::string());
             }
         }
         else
         {
-            handler->PSendSysMessage("  Task: none -- activity {} for another {}.", WorldDirectiveName(state.activity),
+            handler->PSendSysMessage(BotStrings::Tr("  Task: none -- activity {} for another {}."), WorldDirectiveName(state.activity),
                 SecondsText(state.activityUntilMs > now ? state.activityUntilMs - now : 0));
         }
 
@@ -999,7 +1000,7 @@ namespace WorldBrain
             for (RouteStep const& step : state.route)
                 route += Acore::StringFormat(" -> {} q{}:{} ({:.0f},{:.0f})", WorldTaskTypeName(step.type), step.questId,
                     uint32(step.objectiveIndex), step.x, step.y);
-            handler->PSendSysMessage("  Route:{}", route);
+            handler->PSendSysMessage(BotStrings::Tr("  Route:{}"), route);
         }
 
         std::string failures;
@@ -1009,9 +1010,9 @@ namespace WorldBrain
                 failures += Acore::StringFormat(" [{} {} {} x{}, {}s]", FailKindName(kind), id, FailureReasonName(FailureReason(reason)),
                     uint32(strikes), remaining / IN_MILLISECONDS);
         });
-        handler->PSendSysMessage("  Failures:{}", failures.empty() ? std::string(" none") : failures);
+        handler->PSendSysMessage(BotStrings::Tr("  Failures:{}"), failures.empty() ? std::string(" none") : failures);
 
-        handler->PSendSysMessage("  Next planner evaluation: {}; opportunity: {}; session: {}{}.",
+        handler->PSendSysMessage(BotStrings::Tr("  Next planner evaluation: {}; opportunity: {}; session: {}{}."),
             SecondsText(state.nextPlanMs > now ? state.nextPlanMs - now : 0), state.opportunityActive ? "detour in progress" : "none",
             state.sessionStartMs ? SecondsText(now - state.sessionStartMs) : std::string("-"),
             state.breakUntilMs > now ? Acore::StringFormat(", on a break for {}", SecondsText(state.breakUntilMs - now)) : std::string());
@@ -1023,12 +1024,12 @@ namespace WorldBrain
         handler->PSendSysMessage("  {}", WorldEncounterDirector::DescribeBot(bot->GetGUID()));
 
         if (!state.lastEvent.empty())
-            handler->PSendSysMessage("  Last event ({} ago): {}", SecondsText(now - state.lastEventMs), state.lastEvent);
+            handler->PSendSysMessage(BotStrings::Tr("  Last event ({} ago): {}"), SecondsText(now - state.lastEventMs), state.lastEvent);
 
         WorldMetrics const& m = state.metrics;
-        handler->PSendSysMessage("  Metrics: quests accepted {}, completed {}, turned in {}, suspended {}, abandoned {}; objectives {}; "
+        handler->PSendSysMessage(BotStrings::Tr("  Metrics: quests accepted {}, completed {}, turned in {}, suspended {}, abandoned {}; objectives {}; "
             "kill targets {}; tasks {}/{} ok/failed; stuck {}; loops broken {} (detector: {}, last: {}); danger skipped {}; "
-            "reservation conflicts {}; area switches {}; detours {}; helped {}, resurrected {}, parties {}.",
+            "reservation conflicts {}; area switches {}; detours {}; helped {}, resurrected {}, parties {}."),
             m.questsAccepted, m.questsCompleted, m.questsTurnedIn, m.questsSuspended, m.questsAbandoned, m.objectivesCompleted,
             m.killTargetsSelected, m.tasksCompleted, m.tasksFailed, m.movementStuck, m.loopsBroken,
             state.loopDetector.LoopsDetected(), LoopKindName(state.loopDetector.LastLoopKind()), m.dangerWaypointsSkipped,
@@ -1041,8 +1042,8 @@ namespace WorldBrain
             return;
 
         KnowledgeStats const& kb = QuestKB::Stats();
-        handler->PSendSysMessage("QuestKB: {} quests ({} supported), {} loot-resolved items, {} giver spawns, {} hubs, {} area triggers "
-            "(built in {} ms). Objective areas cached: {}.", kb.quests, kb.supported, kb.lootItems, kb.giverSpots, kb.hubs,
+        handler->PSendSysMessage(BotStrings::Tr("QuestKB: {} quests ({} supported), {} loot-resolved items, {} giver spawns, {} hubs, {} area triggers "
+            "(built in {} ms). Objective areas cached: {}."), kb.quests, kb.supported, kb.lootItems, kb.giverSpots, kb.hubs,
             kb.areaTriggers, kb.buildMs, ObjectiveAreas::CachedAreas());
 
         std::array<uint32, 12> byType{};
@@ -1056,38 +1057,38 @@ namespace WorldBrain
             if (state.suspended)
                 ++suspended;
         }
-        handler->PSendSysMessage("Brains: {} ({} suspended). Tasks: none {}, objective {}, accept {}, turn-in {}, travel {}.",
+        handler->PSendSysMessage(BotStrings::Tr("Brains: {} ({} suspended). Tasks: none {}, objective {}, accept {}, turn-in {}, travel {}."),
             _states.size(), suspended, byType[size_t(WorldTaskType::None)], byType[size_t(WorldTaskType::QuestObjective)],
             byType[size_t(WorldTaskType::QuestAccept)], byType[size_t(WorldTaskType::QuestTurnIn)],
             byType[size_t(WorldTaskType::Travel)]);
-        handler->PSendSysMessage("Phases: travel {}, search {}, approach {}, execute {}, combat {}, loot {}, verify {}, recover {}.",
+        handler->PSendSysMessage(BotStrings::Tr("Phases: travel {}, search {}, approach {}, execute {}, combat {}, loot {}, verify {}, recover {}."),
             byPhase[size_t(TaskPhase::TravelToArea)], byPhase[size_t(TaskPhase::Search)], byPhase[size_t(TaskPhase::Approach)],
             byPhase[size_t(TaskPhase::Execute)], byPhase[size_t(TaskPhase::Combat)], byPhase[size_t(TaskPhase::Loot)],
             byPhase[size_t(TaskPhase::Verify)], byPhase[size_t(TaskPhase::Recover)]);
 
         WorldMetrics const& m = WorldMetricsGlobal::Get();
-        handler->PSendSysMessage("Quests: accepted {}, completed {}, turned in {}, suspended {}, abandoned {}. Objectives: {} done "
-            "({} loot, {} use, {} explore), {} failed, {} counter increments.", m.questsAccepted, m.questsCompleted, m.questsTurnedIn,
+        handler->PSendSysMessage(BotStrings::Tr("Quests: accepted {}, completed {}, turned in {}, suspended {}, abandoned {}. Objectives: {} done "
+            "({} loot, {} use, {} explore), {} failed, {} counter increments."), m.questsAccepted, m.questsCompleted, m.questsTurnedIn,
             m.questsSuspended, m.questsAbandoned, m.objectivesCompleted, m.lootObjectivesCompleted, m.useObjectivesCompleted,
             m.exploreObjectivesCompleted, m.failedObjectives, m.objectiveProgress);
-        handler->PSendSysMessage("Tasks: started {}, completed {}, failed {}, replans {}. Kill targets selected {}. Flights {}. "
-            "Area switches {}. Detours {}. Loops broken {}. Danger waypoints skipped {}. Breaks {}.",
+        handler->PSendSysMessage(BotStrings::Tr("Tasks: started {}, completed {}, failed {}, replans {}. Kill targets selected {}. Flights {}. "
+            "Area switches {}. Detours {}. Loops broken {}. Danger waypoints skipped {}. Breaks {}."),
             m.tasksStarted, m.tasksCompleted, m.tasksFailed, m.replans,
             m.killTargetsSelected, m.travels, m.areaSwitches, m.opportunities, m.loopsBroken, m.dangerWaypointsSkipped, m.breaks);
 
-        handler->PSendSysMessage("Social: {} fights helped, {} resurrections, {} temporary parties formed ({} active), {} ended.",
+        handler->PSendSysMessage(BotStrings::Tr("Social: {} fights helped, {} resurrections, {} temporary parties formed ({} active), {} ended."),
             m.assists, m.resurrections, m.partiesFormed, WorldParties::Count(), m.partiesEnded);
 
         MovementStats const& mv = BotMovement::Stats();
         double avgRetries = m.tasksStarted ? double(m.travelRetries) / double(m.tasksStarted) : 0.0;
-        handler->PSendSysMessage("Movement: {} MovePoints issued ({} PathGenerator queries, {} shared no-path cache hits, {} switchbacks, {} Z-rejections), "
-            "{} redundant skipped, {} stalls ({} repaths, {} detours, {} backtracks, {} gave up), {:.2f} travel retries per task.",
+        handler->PSendSysMessage(BotStrings::Tr("Movement: {} MovePoints issued ({} PathGenerator queries, {} shared no-path cache hits, {} switchbacks, {} Z-rejections), "
+            "{} redundant skipped, {} stalls ({} repaths, {} detours, {} backtracks, {} gave up), {:.2f} travel retries per task."),
             mv.issued, mv.pathQueries, mv.sharedNoPathHits, mv.legSwitchbacksHandled, mv.verticalRejections,
             mv.redundantSkipped, mv.stuckEvents, mv.repaths, mv.detours, mv.backtracks, mv.gaveUp, avgRetries);
 
         ReservationTable const& table = WorldReservations::Table();
         PopulationGrid const& grid = PopulationHeatmap::Grid();
-        handler->PSendSysMessage("Reservations: {} exclusive, {} shared, {} conflicts. Heatmap: {} bots in {} cells.",
+        handler->PSendSysMessage(BotStrings::Tr("Reservations: {} exclusive, {} shared, {} conflicts. Heatmap: {} bots in {} cells."),
             table.ExclusiveCount(), table.SharedCount(), table.Conflicts(), grid.BotCount(), grid.CellCount());
         handler->PSendSysMessage("{}", WorldEncounterDirector::DescribeStats());
     }

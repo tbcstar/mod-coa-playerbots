@@ -25,6 +25,7 @@
  * becomes a real requirement.
  */
 
+#include "BotStrings.h"
 #include "BotSpawnRandom.h"
 #include "BotClassPool.h"
 #include "BotLevelBracketPolicy.h"
@@ -1090,7 +1091,7 @@ uint32 FindOrCreateBotAccount(std::string const& prefix, uint32 charactersPerAcc
             if (sAccountMgr->CreateAccount(username, password) != AOR_OK)
             {
                 if (handler)
-                    handler->PSendSysMessage("BotMgr: failed to create bot-hosting account '{}'.", username);
+                    handler->PSendSysMessage(BotStrings::Tr("BotMgr: failed to create bot-hosting account '{}'."), username);
                 continue;
             }
             // AccountMgr::CreateAccount queues its INSERT on the login DB's async worker pool
@@ -1105,12 +1106,12 @@ uint32 FindOrCreateBotAccount(std::string const& prefix, uint32 charactersPerAcc
             {
                 if (handler)
                     handler->PSendSysMessage(
-                        "BotMgr: created bot-hosting account '{}' but it never became visible, giving up on it.",
+                        BotStrings::Tr("BotMgr: created bot-hosting account '{}' but it never became visible, giving up on it."),
                         username);
                 continue;
             }
             if (handler)
-                handler->PSendSysMessage("BotMgr: created bot-hosting account '{}' (id {}).", username, accountId);
+                handler->PSendSysMessage(BotStrings::Tr("BotMgr: created bot-hosting account '{}' (id {})."), username, accountId);
             // Structural bot-account boundary: from this point the account is a companion
             // account, and only registered accounts can ever be spawned or controlled.
             BotMgr::RegisterBotAccount(accountId, "random-spawn");
@@ -1315,7 +1316,7 @@ void SpawnRandomBots(uint32 requestedCount, ChatHandler* handler)
     if (!sBotMgr->BotsEnabled())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
         return;
     }
 
@@ -1327,14 +1328,14 @@ void SpawnRandomBots(uint32 requestedCount, ChatHandler* handler)
     {
         if (handler)
             handler->PSendSysMessage(
-                "BotMgr: clamping requested {} bots to the configured max of {} (CoaBots.RandomSpawn.MaxCount).",
+                BotStrings::Tr("BotMgr: clamping requested {} bots to the configured max of {} (CoaBots.RandomSpawn.MaxCount)."),
                 count, maxCount);
         count = maxCount;
     }
     if (count == 0)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: nothing to do (count is 0).");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: nothing to do (count is 0)."));
         return;
     }
 
@@ -1344,14 +1345,14 @@ void SpawnRandomBots(uint32 requestedCount, ChatHandler* handler)
     {
         if (handler)
             handler->PSendSysMessage(
-                "BotMgr: no usable template characters found (need at least one template character "
-                "per class, not on account 1).");
+                BotStrings::Tr("BotMgr: no usable template characters found (need at least one template character "
+                "per class, not on account 1)."));
         return;
     }
     if (CharacterColumns().empty())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: could not read the characters table schema, aborting.");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: could not read the characters table schema, aborting."));
         return;
     }
 
@@ -1359,12 +1360,12 @@ void SpawnRandomBots(uint32 requestedCount, ChatHandler* handler)
     {
         if (g_pendingRandomBotCount)
             handler->PSendSysMessage(
-                "BotMgr: {} bot(s) already queued from an earlier request -- adding {} more to that queue.",
+                BotStrings::Tr("BotMgr: {} bot(s) already queued from an earlier request -- adding {} more to that queue."),
                 g_pendingRandomBotCount, count);
         else
             handler->PSendSysMessage(
-                "BotMgr: queued {} bot(s) for gradual spawn ({} every {}ms -- watch Server.log for progress). "
-                "Spawning a large batch all at once used to crash the server.",
+                BotStrings::Tr("BotMgr: queued {} bot(s) for gradual spawn ({} every {}ms -- watch Server.log for progress). "
+                "Spawning a large batch all at once used to crash the server."),
                 count, RandomSpawnBatchSize(), RandomSpawnIntervalMs());
     }
 
@@ -1579,7 +1580,7 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
     {
         LOG_ERROR("module.coa-playerbots", "BotMgr: rejected bot creation request: {}", validationError);
         if (handler)
-            handler->PSendSysMessage("BotMgr: rejected bot creation request: {}.", validationError);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: rejected bot creation request: {}."), validationError);
         return 0;
     }
 
@@ -1591,14 +1592,14 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
     {
         if (handler)
             handler->PSendSysMessage(
-                "BotMgr: no usable template characters found (need at least one level 80+ character "
-                "per class, not on account 1).");
+                BotStrings::Tr("BotMgr: no usable template characters found (need at least one level 80+ character "
+                "per class, not on account 1)."));
         return 0;
     }
     if (CharacterColumns().empty())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: could not read the characters table schema, aborting.");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: could not read the characters table schema, aborting."));
         return 0;
     }
 
@@ -1622,8 +1623,8 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
     {
         if (handler)
             handler->PSendSysMessage(
-                "BotMgr: no template character of race {}'s faction found (need at least one "
-                "level 80+ character of a matching-faction race, not on account 1).", uint32(race));
+                BotStrings::Tr("BotMgr: no template character of race {}'s faction found (need at least one "
+                "level 80+ character of a matching-faction race, not on account 1)."), uint32(race));
         return 0;
     }
 
@@ -1635,7 +1636,7 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
     if (availableClasses.empty())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: race {} has no starting data for any available class -- skipped.",
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: race {} has no starting data for any available class -- skipped."),
                 uint32(race));
         return 0;
     }
@@ -1644,8 +1645,8 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
     {
         if (handler)
             handler->PSendSysMessage(
-                "BotMgr: class {} is excluded from bot spawning by CoaBots.ExcludedBotClasses -- "
-                "not spawned, not substituted.", uint32(forcedClassId));
+                BotStrings::Tr("BotMgr: class {} is excluded from bot spawning by CoaBots.ExcludedBotClasses -- "
+                "not spawned, not substituted."), uint32(forcedClassId));
         return 0;
     }
 
@@ -1656,8 +1657,8 @@ ObjectGuid::LowType CreateBotClone(uint8 race, ChatHandler* handler, uint8 level
         {
             if (handler)
                 handler->PSendSysMessage(
-                    "BotMgr: class {} has no level 80+ template character of race {}'s faction (not on account 1) "
-                    "or race {} cannot be that class -- skipped, not substituted.", uint32(forcedClassId),
+                    BotStrings::Tr("BotMgr: class {} has no level 80+ template character of race {}'s faction (not on account 1) "
+                    "or race {} cannot be that class -- skipped, not substituted."), uint32(forcedClassId),
                     uint32(race), uint32(race));
             return 0;
         }
@@ -1753,7 +1754,7 @@ void SpawnClassFleet(uint8 race, uint8 level, ChatHandler* handler)
     if (!sBotMgr->BotsEnabled())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
         return;
     }
 
@@ -1811,14 +1812,14 @@ void SpawnClassFleet(uint8 race, uint8 level, ChatHandler* handler)
 
     if (handler)
     {
-        handler->PSendSysMessage("BotMgr: spawnfleet created {} of {} class bots (race {}, level {}).",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: spawnfleet created {} of {} class bots (race {}, level {})."),
             created, uint32(classesToSpawn.size()), uint32(race), uint32(level));
         if (!failedClasses.empty())
         {
             std::string missing;
             for (uint8 classId : failedClasses)
                 missing += (missing.empty() ? "" : ", ") + std::to_string(uint32(classId));
-            handler->PSendSysMessage("BotMgr: spawnfleet -- no matching-faction template for class id(s): {}.", missing);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: spawnfleet -- no matching-faction template for class id(s): {}."), missing);
         }
     }
     LOG_INFO("module.coa-playerbots", "BotMgr: spawnfleet created {} of {} class bots (race {}, level {}, {} missing).",
@@ -1830,7 +1831,7 @@ void SpawnCustomBots(uint32 count, uint8 level, uint8 forcedClassId, uint32 forc
     if (!sBotMgr->BotsEnabled())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
         return;
     }
 
@@ -1839,7 +1840,7 @@ void SpawnCustomBots(uint32 count, uint8 level, uint8 forcedClassId, uint32 forc
     {
         LOG_ERROR("module.coa-playerbots", "BotMgr: spawncustom rejected: {}", validationError);
         if (handler)
-            handler->PSendSysMessage("BotMgr: spawncustom rejected: {}.", validationError);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: spawncustom rejected: {}."), validationError);
         return;
     }
 
@@ -1861,7 +1862,7 @@ void SpawnCustomBots(uint32 count, uint8 level, uint8 forcedClassId, uint32 forc
 
     if (handler)
     {
-        handler->PSendSysMessage("BotMgr: spawncustom created and spawned {} of {} bots (level {}, class {}, spec {}).",
+        handler->PSendSysMessage(BotStrings::Tr("BotMgr: spawncustom created and spawned {} of {} bots (level {}, class {}, spec {})."),
             created, count, uint32(level), uint32(forcedClassId), forcedSpec);
     }
 }
@@ -2783,7 +2784,7 @@ void SpawnLeveledBots(uint32 requestedCount, ChatHandler* handler)
     if (!sBotMgr->BotsEnabled())
     {
         if (handler)
-            handler->SendSysMessage("BotMgr: companions are switched off (CoaBots.Enable = 0).");
+            handler->SendSysMessage(BotStrings::Tr("BotMgr: companions are switched off (CoaBots.Enable = 0)."));
         return;
     }
 
@@ -2792,13 +2793,13 @@ void SpawnLeveledBots(uint32 requestedCount, ChatHandler* handler)
     if (count > maxCount * 2) // this path is requested in bigger batches (1000-1500) than plain spawnrandom
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: clamping requested {} leveled bots to {}.", count, maxCount * 2);
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: clamping requested {} leveled bots to {}."), count, maxCount * 2);
         count = maxCount * 2;
     }
     if (count == 0)
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: nothing to do (count is 0).");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: nothing to do (count is 0)."));
         return;
     }
 
@@ -2806,14 +2807,14 @@ void SpawnLeveledBots(uint32 requestedCount, ChatHandler* handler)
     {
         if (handler)
             handler->PSendSysMessage(
-                "BotMgr: no usable template characters found (need at least one level 80+ character "
-                "per class, not on account 1).");
+                BotStrings::Tr("BotMgr: no usable template characters found (need at least one level 80+ character "
+                "per class, not on account 1)."));
         return;
     }
     if (CharacterColumns().empty())
     {
         if (handler)
-            handler->PSendSysMessage("BotMgr: could not read the characters table schema, aborting.");
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: could not read the characters table schema, aborting."));
         return;
     }
 
@@ -2821,12 +2822,12 @@ void SpawnLeveledBots(uint32 requestedCount, ChatHandler* handler)
     {
         if (g_pendingLeveledBotCount)
             handler->PSendSysMessage(
-                "BotMgr: {} leveled bot(s) already queued from an earlier request -- adding {} more.",
+                BotStrings::Tr("BotMgr: {} leveled bot(s) already queued from an earlier request -- adding {} more."),
                 g_pendingLeveledBotCount, count);
         else
             handler->PSendSysMessage(
-                "BotMgr: queued {} leveled bot(s) (levels per CoaBots.LeveledSpawn.Brackets) for gradual spawn "
-                "({} every {}ms -- watch Server.log for progress).",
+                BotStrings::Tr("BotMgr: queued {} leveled bot(s) (levels per CoaBots.LeveledSpawn.Brackets) for gradual spawn "
+                "({} every {}ms -- watch Server.log for progress)."),
                 count, RandomSpawnBatchSize(), RandomSpawnIntervalMs());
     }
 

@@ -1,4 +1,5 @@
 #include "training/TrainingSession.h"
+#include "BotStrings.h"
 #include <algorithm>
 #include <map>
 #include <string_view>
@@ -586,7 +587,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
             BotGear::SetProbeUnlock(p, !keepGear);
             probeStats[p->GetGUID()] = ProbeStats{};
         }
-        h->PSendSysMessage("dgroup: leader {} + {} members", leader->GetName(), members.size());
+        h->PSendSysMessage(BotStrings::Tr("dgroup: leader {} + {} members"), leader->GetName(), members.size());
         return;
     }
     if (verb == "dgo")
@@ -614,7 +615,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
                 for (auto const& slot : group->GetMemberSlots())
                     if (Player* m = ObjectAccessor::FindPlayer(slot.guid))
                         if (m != leader) m->TeleportTo(map, x, y, z, o);
-        h->PSendSysMessage("dgo: leader to map {} ({:.1f} {:.1f} {:.1f})", map, x, y, z);
+        h->PSendSysMessage(BotStrings::Tr("dgo: leader to map {} ({:.1f} {:.1f} {:.1f})"), map, x, y, z);
         return;
     }
     if (verb == "dauto")
@@ -622,7 +623,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
         std::string state; input >> state;
         bool const enable = state == "on" || state == "1";
         sBotMgr->SetAutoDungeonMode(leader->GetGUID(), enable);
-        h->PSendSysMessage("dauto: auto-dungeon {} for leader {}", enable ? "on" : "off", leader->GetName());
+        h->PSendSysMessage(BotStrings::Tr("dauto: auto-dungeon {} for leader {}"), enable ? "开" : "关", leader->GetName());
         return;
     }
     if (verb == "dheal")
@@ -650,7 +651,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
         if (group)
             for (auto const& slot : group->GetMemberSlots())
                 if (Player* m = ObjectAccessor::FindPlayer(slot.guid); m && m != leader) restore(m);
-        h->PSendSysMessage("dheal: group restored ({} revived)", revived);
+        h->PSendSysMessage(BotStrings::Tr("dheal: group restored ({} revived)"), revived);
         return;
     }
     if (verb == "ddiff")
@@ -661,7 +662,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
             for (auto const& slot : group->GetMemberSlots())
                 if (Player* m = ObjectAccessor::FindPlayer(slot.guid)) m->SetDungeonDifficulty(Difficulty(difficulty));
         leader->SetDungeonDifficulty(Difficulty(difficulty));
-        h->PSendSysMessage("ddiff: dungeon difficulty {}", difficulty);
+        h->PSendSysMessage(BotStrings::Tr("ddiff: dungeon difficulty {}"), difficulty);
         return;
     }
     if (verb == "dmove")
@@ -669,7 +670,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
         float x = 0, y = 0, z = 0;
         if (!(input >> x >> y >> z)) throw std::runtime_error("dmove <leader> <x> <y> <z>");
         leader->GetMotionMaster()->MovePoint(1, x, y, z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
-        h->PSendSysMessage("dmove: leader to ({:.1f} {:.1f} {:.1f})", x, y, z);
+        h->PSendSysMessage(BotStrings::Tr("dmove: leader to ({:.1f} {:.1f} {:.1f})"), x, y, z);
         return;
     }
     if (verb == "dpull")
@@ -677,11 +678,11 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
         float range = 40.0f; input >> range;
         Unit* target = leader->SelectNearbyTarget(nullptr, range);
         Creature* c = target ? target->ToCreature() : nullptr;
-        if (!c || !c->IsAlive()) { h->SendSysMessage("dpull: nothing to pull"); return; }
+        if (!c || !c->IsAlive()) { h->SendSysMessage(BotStrings::Tr("dpull: nothing to pull")); return; }
         c->SetInCombatWith(leader);
         leader->SetInCombatWith(c);
         if (c->AI()) c->AI()->AttackStart(leader);
-        h->PSendSysMessage("dpull: {} (entry {}, level {}) at {:.0f} yd", c->GetName(), c->GetEntry(), c->GetLevel(), leader->GetDistance(c));
+        h->PSendSysMessage(BotStrings::Tr("dpull: {} (entry {}, level {}) at {:.0f} yd"), c->GetName(), c->GetEntry(), c->GetLevel(), leader->GetDistance(c));
         return;
     }
     if (verb == "dstat")
@@ -763,7 +764,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
             sBotMgr->SetAutoDungeonMode(leader->GetGUID(), false);
             group->Disband();
         }
-        h->SendSysMessage("dfree: group disbanded");
+        h->SendSysMessage(BotStrings::Tr("dfree: group disbanded"));
         return;
     }
     throw std::runtime_error("unknown dungeon probe verb");
@@ -771,7 +772,7 @@ void DungeonProbe(ChatHandler* h, std::string const& verb, std::istringstream& i
 
 void Command(ChatHandler* h, std::string const& args)
 {
-    if (!Enabled.load(std::memory_order_relaxed)) { h->SendSysMessage("Training is disabled in server configuration."); return; }
+    if (!Enabled.load(std::memory_order_relaxed)) { h->SendSysMessage(BotStrings::Tr("Training is disabled in server configuration.")); return; }
     std::lock_guard lock(mutex);
     std::istringstream input(args);
     std::string createdSession;
@@ -800,7 +801,7 @@ void Command(ChatHandler* h, std::string const& args)
                 }
                 group->Disband();
             }
-            h->PSendSysMessage("Training actor ungrouped: guid={}", guid);
+            h->PSendSysMessage(BotStrings::Tr("Training actor ungrouped: guid={}"), guid);
             return;
         }
         if (verb == "equip" || verb == "loadout")
@@ -840,7 +841,7 @@ void Command(ChatHandler* h, std::string const& args)
                     if (!equipped.count(requiredSlot)) throw std::runtime_error("No compatible candidate for slot " + std::to_string(requiredSlot));
             BotGear::LockTraining(bot);
             bot->SaveToDB(false, false);
-            h->PSendSysMessage("Training equipment saved: guid={} gear={}", guid, Gear(bot).Dump());
+            h->PSendSysMessage(BotStrings::Tr("Training equipment saved: guid={} gear={}"), guid, Gear(bot).Dump());
             return;
         }
         if (verb == "livegear")
@@ -859,7 +860,7 @@ void Command(ChatHandler* h, std::string const& args)
             BotAI::SetLegacyGearScoring(false);
             BotGear::LockTraining(bot);
             bot->SaveToDB(false, false);
-            h->PSendSysMessage("Training equipment saved: guid={} gear={}", guid, Gear(bot).Dump());
+            h->PSendSysMessage(BotStrings::Tr("Training equipment saved: guid={} gear={}"), guid, Gear(bot).Dump());
             return;
         }
         if (verb == "clearbags")
@@ -883,7 +884,7 @@ void Command(ChatHandler* h, std::string const& args)
                 if (Bag* bag = bot->GetBagByPos(bagPos))
                     for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot) drop(bagPos, uint8(slot));
             bot->SaveToDB(false, false);
-            h->PSendSysMessage("Training bags cleared: guid={} removed={}", guid, removed);
+            h->PSendSysMessage(BotStrings::Tr("Training bags cleared: guid={} removed={}"), guid, removed);
             return;
         }
         if (verb == "actor")
@@ -895,16 +896,16 @@ void Command(ChatHandler* h, std::string const& args)
             if (!level || level > 80) throw std::runtime_error("DefaultLevel must be 1..80");
             auto guid = BotSpawn::SpawnClassBot(uint8(classId), 1, uint8(level), h);
             if (!guid) throw std::runtime_error("Cannot create training actor");
-            h->PSendSysMessage("Training actor created: guid={} class={}", guid, classId);
+            h->PSendSysMessage(BotStrings::Tr("Training actor created: guid={} class={}"), guid, classId);
             return;
         }
         if (verb == "status")
         {
             for (auto const& [key, s] : sessions)
-                h->PSendSysMessage("{} bot={} scenario={} elapsed={}ms remaining={} state={} arena={} phase={} output={}",
+                h->PSendSysMessage(BotStrings::Tr("{} bot={} scenario={} elapsed={}ms remaining={} state={} arena={} phase={} output={}"),
                     s->id, s->candidate.GetCounter(), s->scenario.name, s->timeMs, s->runsRemaining,
-                    s->finished ? "finished" : s->running ? "running" : "prepared", s->arenaId, s->phaseMask, s->directory.string());
-            if (sessions.empty()) h->SendSysMessage("No training sessions.");
+                    s->finished ? "已完成" : s->running ? "进行中" : "已准备", s->arenaId, s->phaseMask, s->directory.string());
+            if (sessions.empty()) h->SendSysMessage(BotStrings::Tr("No training sessions."));
             return;
         }
         if (verb == "report")
@@ -921,7 +922,7 @@ void Command(ChatHandler* h, std::string const& args)
             for (auto& [id, s] : sessions)
                 if (!s->finished && (!candidateGuid || s->candidate.GetCounter() == candidateGuid))
                     Finish(*s, "stopped", false);
-            h->SendSysMessage("Training stopped and participants returned."); return;
+            h->SendSysMessage(BotStrings::Tr("Training stopped and participants returned.")); return;
         }
         if (verb == "party")
         {
@@ -933,7 +934,7 @@ void Command(ChatHandler* h, std::string const& args)
                 configuredParty.push_back(p->GetGUID());
             }
             if (configuredParty.size() != 4) { configuredParty.clear(); throw std::runtime_error("party needs four actor bot GUIDs"); }
-            h->SendSysMessage("Four actor bots selected for the next group scenario."); return;
+            h->SendSysMessage(BotStrings::Tr("Four actor bots selected for the next group scenario.")); return;
         }
         if (verb != "prepare" && verb != "start" && verb != "run")
             throw std::runtime_error("Usage: train status|party <four actor GUIDs>|prepare <guid> <scenario>|start <guid> <scenario> [seconds] [seed]|run <guid> <scenario> <runs> [seedBase]|stop|reset|report <id>");
@@ -972,7 +973,7 @@ void Command(ChatHandler* h, std::string const& args)
                 if (verb == "start" && !s->running && s->candidate.GetCounter() == guid && s->scenario.name == scenarioName)
                 {
                     s->scenario = scenario; s->seed = seed; s->startRequested = true; s->preparationMs = 0;
-                    h->SendSysMessage("Prepared session queued to start."); return;
+                    h->SendSysMessage(BotStrings::Tr("Prepared session queued to start.")); return;
                 }
 
             }
@@ -1092,7 +1093,7 @@ void Command(ChatHandler* h, std::string const& args)
         effects("RequiredBuffs", ptr->requiredBuffs);
         effects("RequiredDebuffs", ptr->requiredDebuffs);
         Place(*ptr);
-        h->PSendSysMessage("Training queued: session={} batch={} seed={} runs={} report={}",
+        h->PSendSysMessage(BotStrings::Tr("Training queued: session={} batch={} seed={} runs={} report={}"),
             ptr->id, ptr->batchId, seed, count, ptr->directory.string());
     }
     catch (std::exception const& e)

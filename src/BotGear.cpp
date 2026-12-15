@@ -1,4 +1,5 @@
 #include "BotGear.h"
+#include "BotStrings.h"
 #include "AscensionClassServiceBridge.h"
 #include "BotPerformance.h"
 #include "BotGearPolicy.h"
@@ -360,24 +361,24 @@ void Command(ChatHandler* handler, std::string const& args)
     LoadQueue();
     if (args == "status")
     {
-        handler->PSendSysMessage("Bot gear: {} bots pending; one idle online bot per 2 seconds.", pending.size());
+        handler->PSendSysMessage(BotStrings::Tr("Bot gear: {} bots pending; one idle online bot per 2 seconds."), pending.size());
         return;
     }
     if (args == "cancel")
     {
         CharacterDatabase.DirectExecute("DELETE FROM coa_bot_gear_queue");
         pending.clear();
-        handler->SendSysMessage("Bot gear: pending repairs cancelled; completed repairs are kept.");
+        handler->SendSysMessage(BotStrings::Tr("Bot gear: pending repairs cancelled; completed repairs are kept."));
         return;
     }
     if (!args.empty())
     {
-        handler->SendSysMessage("Usage: .fixbotgear [status|cancel]");
+        handler->SendSysMessage(BotStrings::Tr("Usage: .fixbotgear [status|cancel]"));
         return;
     }
     if (!LoadCatalogue())
     {
-        handler->SendSysMessage("Bot gear: cannot start without VanityCollection.dbc.");
+        handler->SendSysMessage(BotStrings::Tr("Bot gear: cannot start without VanityCollection.dbc."));
         return;
     }
     std::unordered_set<uint32> queued(pending.begin(), pending.end());
@@ -400,7 +401,7 @@ void Command(ChatHandler* handler, std::string const& args)
         } while (result->NextRow());
     if (!values.empty())
         CharacterDatabase.DirectExecute("INSERT IGNORE INTO coa_bot_gear_queue (guid) VALUES " + values);
-    handler->PSendSysMessage("Bot gear: {} bots queued. Busy bots wait; queue survives restarts. Use status or cancel.", pending.size());
+    handler->PSendSysMessage(BotStrings::Tr("Bot gear: {} bots queued. Busy bots wait; queue survives restarts. Use status or cancel."), pending.size());
 }
 
 void Queue(Player* bot)

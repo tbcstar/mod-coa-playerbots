@@ -1,4 +1,5 @@
 #include "BotPerformance.h"
+#include "BotStrings.h"
 #include "BotScheduling.h"
 #include "BotWorkBudget.h"
 #include "training/TrainingArenaManager.h"
@@ -7227,10 +7228,10 @@ void ReportProfile(Player* bot, ChatHandler* handler)
     BotAIState& state = states[bot->GetGUID()];
     EnsurePersonality(bot, state);
     BotPersonality const& p = state.personality;
-    handler->PSendSysMessage("Bot profile for '{}': {} (seed {}).", bot->GetName(), ArchetypeName(p.archetype), p.seed);
-    handler->PSendSysMessage("  quest {}, gather {}, fish {}, grind {}, patience {}, social {}.", uint32(p.questing),
+    handler->PSendSysMessage(BotStrings::Tr("Bot profile for '{}': {} (seed {})."), bot->GetName(), ArchetypeName(p.archetype), p.seed);
+    handler->PSendSysMessage(BotStrings::Tr("  quest {}, gather {}, fish {}, grind {}, patience {}, social {}."), uint32(p.questing),
         uint32(p.gathering), uint32(p.fishing), uint32(p.grinding), uint32(p.patience), uint32(p.sociability));
-    handler->PSendSysMessage("  current solo intent: {} ({} sec remaining).", IntentName(state.soloIntent),
+    handler->PSendSysMessage(BotStrings::Tr("  current solo intent: {} ({} sec remaining)."), IntentName(state.soloIntent),
         state.soloIntentRemainingMs / IN_MILLISECONDS);
     handler->PSendSysMessage("  {}.", BotWorldBehavior::Describe(bot->GetGUID()));
 }
@@ -7256,15 +7257,15 @@ void ReportAbilities(Player* bot, ChatHandler* handler)
     BotRole const role = GetRole(bot->GetGUID());
     char const* roleStr = role == BotRole::Tank ? "Tank" : role == BotRole::Healer ? "Healer" : role == BotRole::Support ? "Support" : "DPS";
 
-    handler->PSendSysMessage("Abilities of '{}': class {}, level {}, spec {}, role {}, shapeshift form {}.",
+    handler->PSendSysMessage(BotStrings::Tr("Abilities of '{}': class {}, level {}, spec {}, role {}, shapeshift form {}."),
         bot->GetName(), uint32(classId), uint32(bot->GetLevel()), specId, roleStr, uint32(bot->GetShapeshiftForm()));
-    handler->PSendSysMessage("  ruleset: server={} bot={} (RealmID={}, CoA.ClassModel='{}', GameModes.Realm='{}').",
+    handler->PSendSysMessage(BotStrings::Tr("  ruleset: server={} bot={} (RealmID={}, CoA.ClassModel='{}', GameModes.Realm='{}')."),
         rulesetName(GetServerRuleset()), rulesetName(GetBotRuleset(bot)),
         sConfigMgr->GetOption<uint32>("RealmID", 1),
         sConfigMgr->GetOption<std::string>("CoA.ClassModel", "coa"),
         sConfigMgr->GetOption<std::string>("CoAChallenges.GameModes.Realm", ""));
     if (specId == 0)
-        handler->SendSysMessage("  WARNING: spec is 0 -- no combat profile can match, the bot falls back to the legacy rotation.");
+        handler->SendSysMessage(BotStrings::Tr("  WARNING: spec is 0 -- no combat profile can match, the bot falls back to the legacy rotation."));
 
     CombatProfile const* profile = ProfileRegistry::FindProfile(classId, specId, role);
     if (!profile && role == BotRole::Support)
@@ -7280,14 +7281,14 @@ void ReportAbilities(Player* bot, ChatHandler* handler)
 
     if (!profile)
     {
-        handler->SendSysMessage("  NO combat profile for this class/spec/role: the bot uses the generic legacy rotation.");
+        handler->SendSysMessage(BotStrings::Tr("  NO combat profile for this class/spec/role: the bot uses the generic legacy rotation."));
     }
     else
     {
         uint32 resolvedCount = 0;
         uint32 blockedByForm = 0;
         uint32 viaTwin = 0;
-        handler->PSendSysMessage("  profile '{}': {} abilities (spec {}).", profile->profileName, profile->abilities.size(), profile->specId);
+        handler->PSendSysMessage(BotStrings::Tr("  profile '{}': {} abilities (spec {})."), profile->profileName, profile->abilities.size(), profile->specId);
         for (AbilityDescriptor const& ability : profile->abilities)
         {
             uint32 const root = ability.rootSpellId;
@@ -7295,7 +7296,7 @@ void ReportAbilities(Player* bot, ChatHandler* handler)
             if (!resolved)
             {
                 uint32 const twin = root >= REBORN_TWIN_OFFSET ? root - REBORN_TWIN_OFFSET : root + REBORN_TWIN_OFFSET;
-                handler->PSendSysMessage("  [NOT KNOWN] {} root {}: HasSpell(root)={} HasSpell(twin {})={} SpellInfo(root)={} SpellInfo(twin)={}",
+                handler->PSendSysMessage(BotStrings::Tr("  [NOT KNOWN] {} root {}: HasSpell(root)={} HasSpell(twin {})={} SpellInfo(root)={} SpellInfo(twin)={}"),
                     ability.name, root, bot->HasSpell(root), twin, bot->HasSpell(twin),
                     sSpellMgr->GetSpellInfo(root) != nullptr, sSpellMgr->GetSpellInfo(twin) != nullptr);
                 continue;
@@ -7322,13 +7323,13 @@ void ReportAbilities(Player* bot, ChatHandler* handler)
                 if (bot->HasSpellCooldown(effective))
                     notes += " on-cooldown";
             }
-            handler->PSendSysMessage("  [ok] {} root {} -> {}{}{}", ability.name, root, resolved,
+            handler->PSendSysMessage(BotStrings::Tr("  [ok] {} root {} -> {}{}{}"), ability.name, root, resolved,
                 isTwin ? " (twin)" : "", notes);
         }
-        handler->PSendSysMessage("  => {}/{} profile abilities resolved ({} via Reborn twin, {} blocked by current form).",
+        handler->PSendSysMessage(BotStrings::Tr("  => {}/{} profile abilities resolved ({} via Reborn twin, {} blocked by current form)."),
             resolvedCount, profile->abilities.size(), viaTwin, blockedByForm);
         if (resolvedCount == 0)
-            handler->SendSysMessage("  => the bot knows NONE of the profile's abilities: it cannot use any of them.");
+            handler->SendSysMessage(BotStrings::Tr("  => the bot knows NONE of the profile's abilities: it cannot use any of them."));
     }
 
     uint32 active = 0;
@@ -7349,14 +7350,14 @@ void ReportAbilities(Player* bot, ChatHandler* handler)
         if (names.size() < 48)
             names.push_back(Acore::StringFormat("{}({})", spellId, info->SpellName[0] ? info->SpellName[0] : "?"));
     }
-    handler->PSendSysMessage("  spellbook: {} active spells, {} usable (non-passive), {} with id >= {}.",
+    handler->PSendSysMessage(BotStrings::Tr("  spellbook: {} active spells, {} usable (non-passive), {} with id >= {}."),
         active, nonPassive, twinRange, REBORN_TWIN_OFFSET);
     uint32 talentRanks = 0;
     if (AscensionFreepick::HasFreepickBuild(bot))
         for (auto const& known : AscensionFreepick::KnownEntries(bot))
             talentRanks += known.Rank;
     Pet* pet = bot->GetPet();
-    handler->PSendSysMessage("  talent ranks picked: {} (free-pick build); pet: {}.", talentRanks,
+    handler->PSendSysMessage(BotStrings::Tr("  talent ranks picked: {} (free-pick build); pet: {}."), talentRanks,
         pet ? Acore::StringFormat("{} (level {}, {} talent points unspent)", pet->GetName(), uint32(pet->GetLevel()), pet->GetFreeTalentPoints()) :
             std::string("none"));
 
@@ -7384,7 +7385,7 @@ void ReportAbilities(Player* bot, ChatHandler* handler)
                 extras += Acore::StringFormat(", {} imbue {}", slot == EQUIPMENT_SLOT_MAINHAND ? "main" : "off",
                     weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) ? Acore::StringFormat("{} ({}s left)", weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT),
                         weapon->GetEnchantmentDuration(TEMP_ENCHANTMENT_SLOT) / IN_MILLISECONDS) : std::string("none"));
-    handler->PSendSysMessage("  gear: {}/17 slots filled, average item level {}{}.", filled, filled ? itemLevelSum / filled : 0u, extras);
+    handler->PSendSysMessage(BotStrings::Tr("  gear: {}/17 slots filled, average item level {}{}."), filled, filled ? itemLevelSum / filled : 0u, extras);
     std::string line;
     for (std::string const& name : names)
     {
@@ -7405,17 +7406,17 @@ void ReportResources(Player* bot, ChatHandler* handler)
         return;
 
     CombatResourceSnapshot snapshot = CombatResourceEvaluator::BuildSnapshot(bot);
-    handler->PSendSysMessage("Resource snapshot for '{}' (class {}):", bot->GetName(), uint32(bot->getClass()));
+    handler->PSendSysMessage(BotStrings::Tr("Resource snapshot for '{}' (class {}):"), bot->GetName(), uint32(bot->getClass()));
     for (uint8 i = 0; i < snapshot.count; ++i)
     {
         CombatResourceState const& r = snapshot.resources[i];
         if (r.maximumKnown)
             handler->PSendSysMessage("  {}: {}/{}", r.name, r.current, r.maximum);
         else
-            handler->PSendSysMessage("  {}: {} (max unknown)", r.name, r.current);
+            handler->PSendSysMessage(BotStrings::Tr("  {}: {} (max unknown)"), r.name, r.current);
     }
     if (snapshot.count == 0)
-        handler->SendSysMessage("  (no resource channels found -- this should never happen, native power is always present)");
+        handler->SendSysMessage(BotStrings::Tr("  (no resource channels found -- this should never happen, native power is always present)"));
 }
 
 void ReportSpellResources(Player* bot, uint32 resolvedSpellId, ChatHandler* handler)
@@ -7423,7 +7424,7 @@ void ReportSpellResources(Player* bot, uint32 resolvedSpellId, ChatHandler* hand
     if (!bot || !handler)
         return;
 
-    handler->PSendSysMessage("Resource requirements for '{}', spell {}:", bot->GetName(), resolvedSpellId);
+    handler->PSendSysMessage(BotStrings::Tr("Resource requirements for '{}', spell {}:"), bot->GetName(), resolvedSpellId);
     // Resolved ONCE (item: diagnostic consistency) -- SpellInfo::CalcPowerCost is not guaranteed
     // side-effect-free (charge-based spell mods can be consumed by ApplySpellMod on each call), so
     // calling it a second time for a separate CanAfford() verdict could show a different, already-
@@ -7431,7 +7432,7 @@ void ReportSpellResources(Player* bot, uint32 resolvedSpellId, ChatHandler* hand
     // resolved list, never from a second CombatResourceEvaluator::CanAfford() call.
     auto requirements = CombatResourceEvaluator::ResolveRequirements(bot, resolvedSpellId);
     if (requirements.empty())
-        handler->SendSysMessage("  (no requirements -- either a free ability or an unknown spell id)");
+        handler->SendSysMessage(BotStrings::Tr("  (no requirements -- either a free ability or an unknown spell id)"));
 
     CombatResourceSnapshot snapshot = CombatResourceEvaluator::BuildSnapshot(bot);
     bool canAfford = true;
@@ -7444,7 +7445,7 @@ void ReportSpellResources(Player* bot, uint32 resolvedSpellId, ChatHandler* hand
         if (!req.activeForBot)
         {
             char const* reason = req.forbiddenAuraSpellId ? "forbidden aura is present" : "required aura is absent";
-            handler->PSendSysMessage("  {} {}: not currently active (condition: {}).", kindName, resourceId, reason);
+            handler->PSendSysMessage(BotStrings::Tr("  {} {}: not currently active (condition: {})."), kindName, resourceId, reason);
             continue;
         }
 
@@ -7468,13 +7469,13 @@ void ReportSpellResources(Player* bot, uint32 resolvedSpellId, ChatHandler* hand
         if (!ok)
             canAfford = false;
 
-        handler->PSendSysMessage("  {} {}: need {}, have {} ({}). {}", kindName, resourceId, req.amount, have,
+        handler->PSendSysMessage(BotStrings::Tr("  {} {}: need {}, have {} ({}). {}"), kindName, resourceId, req.amount, have,
             ok ? "OK" : "SHORT",
             req.consumption == AscensionCompatData::ResourceConsumption::Fixed ? "Consumption: Fixed" :
             req.consumption == AscensionCompatData::ResourceConsumption::All ? "Consumption: All" : "Consumption: None");
     }
 
-    handler->PSendSysMessage("CanAfford: {}", canAfford ? "true" : "false");
+    handler->PSendSysMessage(BotStrings::Tr("CanAfford: {}"), canAfford ? "true" : "false");
 }
 
 void ReportStrategy(Player* bot, ChatHandler* handler)
@@ -7496,8 +7497,8 @@ void ReportStrategy(Player* bot, ChatHandler* handler)
     CombatContext ctx = CombatContext::Build(bot, bot->GetVictim());
     PullReadinessInfo pullInfo = SpecStrategyRegistry::EvaluatePullReadiness(bot, &ctx);
 
-    handler->PSendSysMessage("Strategy status for '{}' (class {}, spec {}, role {}):", bot->GetName(), classId, specId, roleStr);
-    handler->PSendSysMessage("  Strategy: {}", strategy ? strategy->strategyName : "None (Fallback)");
+    handler->PSendSysMessage(BotStrings::Tr("Strategy status for '{}' (class {}, spec {}, role {}):"), bot->GetName(), classId, specId, roleStr);
+    handler->PSendSysMessage(BotStrings::Tr("  Strategy: {}"), strategy ? strategy->strategyName : "None (Fallback)");
 
     char const* phaseStr = "SingleTarget";
     switch (runtime.phase)
@@ -7510,11 +7511,11 @@ void ReportStrategy(Player* bot, ChatHandler* handler)
         case CombatPhase::Emergency: phaseStr = "Emergency"; break;
         default: break;
     }
-    handler->PSendSysMessage("  Phase: {} (OpenerCompleted: {})", phaseStr, runtime.openerCompleted ? "Yes" : "No");
+    handler->PSendSysMessage(BotStrings::Tr("  Phase: {} (OpenerCompleted: {})"), phaseStr, runtime.openerCompleted ? "Yes" : "No");
 
     uint32 baselineAura = (strategy && strategy->requiredState.formAuraId) ? strategy->requiredState.formAuraId : (strategy ? strategy->requiredState.formSpellId : 0);
     bool inBaseline = (baselineAura == 0) || bot->HasAura(baselineAura);
-    handler->PSendSysMessage("  Baseline Form Aura: {} (Active: {})", baselineAura, inBaseline ? "Yes" : "No");
+    handler->PSendSysMessage(BotStrings::Tr("  Baseline Form Aura: {} (Active: {})"), baselineAura, inBaseline ? "Yes" : "No");
 
     char const* stateStatusStr = "Ready";
     switch (runtime.lastStateStatus)
@@ -7526,13 +7527,13 @@ void ReportStrategy(Player* bot, ChatHandler* handler)
         case CombatStateStatus::SetupRequired: stateStatusStr = "SetupRequired"; break;
         default: break;
     }
-    handler->PSendSysMessage("  Form State Status: {}", stateStatusStr);
-    handler->PSendSysMessage("  Pull Readiness: {} (reason: {})", pullInfo.IsReady() ? "READY" : "NOT READY", pullInfo.reason);
-    handler->PSendSysMessage("  TankReady: {} | HealerReady: {}", pullInfo.tankReady ? "Yes" : "No", pullInfo.healerReady ? "Yes" : "No");
+    handler->PSendSysMessage(BotStrings::Tr("  Form State Status: {}"), stateStatusStr);
+    handler->PSendSysMessage(BotStrings::Tr("  Pull Readiness: {} (reason: {})"), pullInfo.IsReady() ? "READY" : "NOT READY", pullInfo.reason);
+    handler->PSendSysMessage(BotStrings::Tr("  TankReady: {} | HealerReady: {}"), pullInfo.tankReady ? "Yes" : "No", pullInfo.healerReady ? "Yes" : "No");
 
     if (strategy && !strategy->resourcePolicies.empty())
     {
-        handler->PSendSysMessage("  Resource Policies ({}):", strategy->resourcePolicies.size());
+        handler->PSendSysMessage(BotStrings::Tr("  Resource Policies ({}):"), strategy->resourcePolicies.size());
         for (auto const& pol : strategy->resourcePolicies)
         {
             char const* kindStr = "Custom";
@@ -7552,7 +7553,7 @@ void ReportStrategy(Player* bot, ChatHandler* handler)
                 kindStr = "MinionCapacity";
             }
 
-            handler->PSendSysMessage("    [{}] id:{} | minToEngage:{} | defensiveReserve:{} | overcapThresh:{} | reserveForDef:{} | allowDumpBurst:{}",
+            handler->PSendSysMessage(BotStrings::Tr("    [{}] id:{} | minToEngage:{} | defensiveReserve:{} | overcapThresh:{} | reserveForDef:{} | allowDumpBurst:{}"),
                 kindStr, resourceId, pol.minToEngage, pol.defensiveReserve, pol.overcapThreshold,
                 pol.reserveForDefensive ? "Yes" : "No", pol.allowDumpDuringBurst ? "Yes" : "No");
         }
@@ -7752,7 +7753,7 @@ void ReportSpellbookRoleSignals(Player* bot, ChatHandler* handler)
 
     if (handler)
         handler->PSendSysMessage(
-            "BotAI: '{}' role signals -- off={} (e.g. {}), taunt={} (e.g. {}), heal={} (e.g. {}), buff={} (e.g. {}), int={} (e.g. {}), aoe={} (e.g. {}), burst={} (e.g. {}), dist={:.1f}yd.",
+            BotStrings::Tr("BotAI: '{}' role signals -- off={} (e.g. {}), taunt={} (e.g. {}), heal={} (e.g. {}), buff={} (e.g. {}), int={} (e.g. {}), aoe={} (e.g. {}), burst={} (e.g. {}), dist={:.1f}yd."),
             bot->GetName(), offensive, exampleOffensive, taunt, exampleTaunt, heal, exampleHeal, buff, exampleBuff,
             interrupt, exampleInterrupt, aoe, exampleAoe, burst, exampleBurst, preferredDist);
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
