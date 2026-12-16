@@ -14,6 +14,7 @@
 #include "LocalLevelScaling.h"
 #include "Map.h"
 #include "MapCollisionData.h"
+#include "MMapQueryFilter.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
@@ -297,9 +298,8 @@ namespace
 
     void ConfigureNavFilter(dtQueryFilter& filter, bool allowWater)
     {
-        filter.setIncludeFlags(allowWater ? (NAV_GROUND | NAV_WATER) : NAV_GROUND);
-        filter.setExcludeFlags(NAV_GROUND_STEEP | NAV_MAGMA | NAV_SLIME);
-        filter.setAreaCost(NAV_WATER, 25.0f);
+        // One implementation, in the server, so the debug probe and the bots can never disagree about which polygons count.
+        MMapQueryFilter::Configure(filter, allowWater);
     }
 
     uint64 ResolveStartPolyRef(Player const* bot, float x, float y, float z)
