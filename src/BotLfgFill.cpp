@@ -34,6 +34,7 @@
 #include <array>
 #include <atomic>
 #include <random>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -441,6 +442,29 @@ void ProcessQueuedBots()
 std::unordered_set<ObjectGuid::LowType> roleCheckAnswered;
 std::unordered_set<ObjectGuid::LowType> proposalAccepted;
 
+// A role check that times out leaves no trace on the core side, so watch each group's membership and which
+// members this module answered to be able to name the ones that never did.
+struct RoleCheckWatch
+{
+    std::unordered_set<ObjectGuid::LowType> members;
+    std::unordered_set<ObjectGuid::LowType> answered;
+};
+std::unordered_map<ObjectGuid, RoleCheckWatch> roleCheckWatches;
+
+std::string FormatMissingRoleCheckMembers(RoleCheckWatch const& watch)
+{
+    std::string missing;
+    for (ObjectGuid::LowType guid : watch.members)
+    {
+        if (watch.answered.count(guid))
+            continue;
+        if (!missing.empty())
+            missing += ", ";
+        missing += std::to_string(guid);
+    }
+    return missing;
+}
+
 uint8 RoleBitFor(Player* bot)
 {
     switch (BotAI::GetRole(bot->GetGUID()))
@@ -533,7 +557,30 @@ void ProcessGroupRoleChecks()
             lfgTeleportRetry.erase(bot->GetGUID().GetCounter());
 
         ObjectGuid::LowType lowGuid = bot->GetGUID().GetCounter();
+        ObjectGuid groupGuid = bot->GetGroup()->GetGUID();
+        lfg::LfgState groupState = sLFGMgr->GetState(groupGuid);
         lfg::LfgState state = sLFGMgr->GetState(bot->GetGUID());
+
+        if (groupState == lfg::LFG_STATE_ROLECHECK)
+        {
+            RoleCheckWatch& watch = roleCheckWatches[groupGuid];
+            for (GroupReference* itr = bot->GetGroup()->GetFirstMember(); itr; itr = itr->next())
+                if (Player* member = itr->GetSource())
+                    watch.members.insert(member->GetGUID().GetCounter());
+        }
+        else
+        {
+            std::unordered_map<ObjectGuid, RoleCheckWatch>::iterator watchIt = roleCheckWatches.find(groupGuid);
+            if (watchIt != roleCheckWatches.end())
+            {
+                // Only a check that fell back to "no queue" timed out or was aborted; a finished one moves the group on.
+                if (groupState == lfg::LFG_STATE_NONE && watchIt->second.answered.size() < watchIt->second.members.size())
+                    LOG_WARN("lfg", "BotLfgFill: role check for group {} ended without an answer from {} of {} members (answered {}): {}",
+                        groupGuid.ToString(), watchIt->second.members.size() - watchIt->second.answered.size(),
+                        watchIt->second.members.size(), watchIt->second.answered.size(), FormatMissingRoleCheckMembers(watchIt->second));
+                roleCheckWatches.erase(watchIt);
+            }
+        }
 
         if (state == lfg::LFG_STATE_PROPOSAL)
         {
@@ -564,6 +611,8 @@ void ProcessGroupRoleChecks()
         packet << roleBit;
         bot->GetSession()->HandleLfgSetRolesOpcode(packet);
         roleCheckAnswered.insert(lowGuid);
+        if (std::unordered_map<ObjectGuid, RoleCheckWatch>::iterator watchIt = roleCheckWatches.find(groupGuid); watchIt != roleCheckWatches.end())
+            watchIt->second.answered.insert(lowGuid);
 
         LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotLfgFill: bot '{}' answered group LFG role check as role {}.",
             bot->GetName(), roleBit);
