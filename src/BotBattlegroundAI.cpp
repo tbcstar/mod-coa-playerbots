@@ -55,9 +55,9 @@ struct BotBGState
     std::string lastLogged;
     uint32 snapshotMs = 0;
     uint32 goalLogMs = 30000;       // logs the first objective attempt immediately, then at most one line per 30 s
+    uint32 flagTraceMs = 0;         // WSG: one distance trace per bot per 30 s while the enemy flag stands at its base
     int32 routeIndex = -1;          // waypoint of a long march (Alterac Valley road)
     int8 rushLoggedNode = -1;       // last node whose final-approach exemption was logged once
-    uint8 diagCount = 0;            // TEMP: how many diagnostic lines this bot already printed
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -222,8 +222,9 @@ void BgGoalLog(Player* bot, BotBGState& state, uint32 diff, char const* bgName, 
             return;
         state.goalLogMs = 0;
     }
-    LOG_INFO("module.coa-playerbots.bg", "BG goal bot {} bg {} node {} step {} ok {} dist {:.1f} team {} mounted {} moving {} spell {}",
-        bot->GetName(), bgName, node, step, ok ? 1 : 0, yd, uint32(bot->GetTeamId()), bot->IsMounted() ? 1 : 0,
+    uint32 const inst = bot->GetBattleground() ? bot->GetBattleground()->GetInstanceID() : 0;
+    LOG_INFO("module.coa-playerbots.bg", "BG goal bot {} bg {} node {} inst={} step {} ok {} dist {:.1f} team {} mounted {} moving {} spell {}",
+        bot->GetName(), bgName, node, inst, step, ok ? 1 : 0, yd, uint32(bot->GetTeamId()), bot->IsMounted() ? 1 : 0,
         bot->isMoving() ? 1 : 0, bot->IsNonMeleeSpellCast(false) ? 1 : 0);
 }
 
@@ -1063,22 +1064,48 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
     }
 
     // 4. Enemy flag at base: assault enemy flag room and grab it
+    // 4. Enemy flag at base: assault the enemy flag room and grab it. Taking the ON_BASE flag has no distance guard on the server side
+    // (BattlegroundWS::EventPlayerClickedOnFlag only distances the ON_GROUND entries), so the planar gate below is our own courtesy limit;
+    // the 4 yard vertical cabin beside it keeps a bot that stands on the floor underneath from taking a flag that rests on the balcony above.
+    // Travel always goes to the flag's own coordinates: the room constants are 17-25 yards off the real stands.
     if (bg->GetFlagState(enemyTeam) == BG_WS_FLAG_STATE_ON_BASE)
     {
-        float distToEnemyFlag = bot->GetDistance2d(enemyX, enemyY);
+        float const distXy = bot->GetDistance2d(enemyX, enemyY);
+        float distZ = bot->GetPositionZ() - enemyZ;
+        if (distZ < 0.0f)
+            distZ = -distZ;
+        float const dist3d = enemyFlag ? bot->GetDistance(enemyFlag) : 0.0f;
+
         BgLog(bot, state, "attacks the enemy flag room");
-        if (distToEnemyFlag > 30.0f)
+        if (distXy > 30.0f)
             TryMountForTravel(bot);
 
-        if (enemyFlag && enemyFlag->isSpawned() && bot->GetDistance(enemyFlag) <= 9.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, enemyFlag))
+        // One trace line per bot per 30 seconds: separates "short sideways" from "short upwards" without touching the movement path.
+        state.flagTraceMs += diff;
+        if (state.flagTraceMs >= 30000)
         {
-            BgGoalLog(bot, state, diff, "WSG", 1, "picked-up-enemy-flag", true, bot->GetDistance(enemyFlag));
+            state.flagTraceMs = 0;
+            char trace[72];
+            std::snprintf(trace, sizeof(trace), "dist-to-flag xy %.1f dz %.1f dist3d %.1f", distXy, distZ, dist3d);
+            BgGoalLog(bot, state, diff, "WSG", 1, trace, false, distXy);
+        }
+
+        if (enemyFlag && enemyFlag->isSpawned() && distXy <= 9.0f && distZ <= 4.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, enemyFlag))
+        {
+            BgGoalLog(bot, state, diff, "WSG", 1, "picked-up-enemy-flag", true, dist3d);
             return;
         }
-        BgGoalLog(bot, state, diff, "WSG", 1, "enemy-flag-approach", false, enemyFlag ? bot->GetDistance(enemyFlag) : 0.0f);
+        BgGoalLog(bot, state, diff, "WSG", 1, "enemy-flag-approach", false, distXy);
 
-        BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-enemy-flag", false, distToEnemyFlag);
-        Travel(bot, 0xA104, enemyX, enemyY, enemyZ, 2.0f);
+        if (distXy <= 15.0f && distZ > 4.0f)
+        {
+            // Planar arrival on the wrong floor: pull the arrival radius in so the navmesh finishes the ramp instead of stopping below the stand.
+            Travel(bot, 0xA104, enemyX, enemyY, enemyZ, 0.5f);
+            return;
+        }
+
+        BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-enemy-flag", false, distXy);
+        Travel(bot, 0xA104, enemyX, enemyY, enemyZ, 1.5f);
         return;
     }
 
