@@ -1,4 +1,4 @@
-﻿/*
+/*
  * mod-coa-playerbots
  *
  * Tactical Battleground AI for CoA Companions.
@@ -61,6 +61,8 @@ struct BotBGState
     uint32 goalWaitedMs = 0;        // WSG: one far-approach attribution line per bot per 30 s
     uint32 doorBlockedMs = 0;       // WSG: one blocked-door line per bot per 30 s, with the nudge already tried
     uint32 targetLegMs = 0;         // WSG: one target-leg line per bot per 30 s, so the door leg and the target leg are countable
+    uint32 stalledMs = 0;           // WSG: no-progress watch on the target leg
+    float stalledDist = 0.0f;       // WSG: distance to the target when the no-progress watch last reset
     float doorNudge = 0.0f;         // lateral offset tried when the walk from the door to the flag keeps failing
 };
 
@@ -232,25 +234,27 @@ void BgGoalLog(Player* bot, BotBGState& state, uint32 diff, char const* bgName, 
         bot->isMoving() ? 1 : 0, bot->IsNonMeleeSpellCast(false) ? 1 : 0);
 }
 
-// Why an objective is not moving: the bot was held back by a fight instead of walking to it. This is a permanent observation field, not a
-// leftover: a match in which every bot was gated out of the objective handler produced exactly the same log as a match in which the bots had
-// no base to go to, and that ambiguity cost a whole acceptance round. Same 30 s throttle as the other goal lines.
+// Why an objective is not moving. One field carries every reason an objective line can stall, named why= so a later reader never has to guess
+// which of two similar fields applies: why=blocked-by-victim / why=blocked-by-combat here, why=far-from-flag in the flag-room approach below.
+// This is a permanent observation field, not a leftover: a match in which every bot was gated out of the objective handler produced exactly the
+// same log as a match in which the bots had no base to go to, and that ambiguity cost a whole acceptance round. Same 30 s throttle.
 void BgGoalBlocked(Player* bot, BotBGState& state, uint32 diff, Battleground* bg, char const* blockedBy)
 {
     if (!BgLogEnabled())
         return;
 
-    // keep the step field greppable: "blocked-by=victim" / "blocked-by=combat"
-    char step[64] = {};
-    std::snprintf(step, sizeof(step), "blocked-by=%s", blockedBy);
+    char why[64] = {};
+    std::snprintf(why, sizeof(why), "why=blocked-by-%s", blockedBy);
     char const* bgName = bg->GetCreditTypeID() == BATTLEGROUND_AB ? "AB" : "BG";
     state.goalLogMs += diff;
     if (state.goalLogMs < 30000)
         return;
     state.goalLogMs = 0;
-    LOG_INFO("module.coa-playerbots.bg", "BG goal bot {} bg {} node {} step {} ok 0 dist {:.1f} team {} mounted {} moving {} spell {}",
-        bot->GetName(), bgName, int(state.assignedNode), step, NodeDistance(bot, state), uint32(bot->GetTeamId()),
-        bot->IsMounted() ? 1 : 0, bot->isMoving() ? 1 : 0, bot->IsNonMeleeSpellCast(false) ? 1 : 0);
+    LOG_INFO("module.coa-playerbots.bg",
+        "BG goal bot {} bg {} node {} step goal-waited {} ok 0 dist-to-flag {:.1f} victim {} team {} mounted {} moving {}",
+        bot->GetName(), bgName, int(state.assignedNode), why, NodeDistance(bot, state),
+        bot->GetVictim() ? bot->GetVictim()->GetName() : "-", uint32(bot->GetTeamId()), bot->IsMounted() ? 1 : 0,
+        bot->isMoving() ? 1 : 0);
 }
 
 uint32 GetRacialGroundMount(Player* bot)
@@ -475,6 +479,25 @@ static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground
                 "BG goal bot {} bg {} node {} step approach leg=target ok 1 dist-to-flag xy {:.1f} dz {:.1f} goal {} door-dist {:.1f} nudge {:.1f} victim {}",
                 bot->GetName(), bg ? bg->GetName() : "", goalId, targetDist, bot->GetPositionZ() - z, goalId,
                 bot->GetExactDist2d(&door), state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+        }
+
+        // The second shape of a silent stall: the walk is accepted (NavStatus is not Blocked, so the refusal branch below never runs) and
+        // the bot nevertheless makes no headway, which is why "door-blocked" stayed at zero while the target leg ran in place. Only progress
+        // on the target is proof of movement, so measure it: no yard gained in three seconds means stalled, whichever status was returned.
+        if (!state.stalledMs || getMSTimeDiff(state.stalledMs, now) > 3000)
+        {
+            if (state.stalledMs && state.stalledDist - targetDist < 1.0f && BgLogEnabled())
+            {
+                float const nudgeFrom = state.doorNudge;
+                state.doorNudge = state.doorNudge >= 4.0f ? -4.0f : 4.0f;
+                LOG_INFO("module.coa-playerbots.bg",
+                    "BG goal bot {} bg {} node {} step target-stalled leg=target xy {:.1f} dz {:.1f} goal {} door-dist {:.1f} nudge-from {:.1f} nudge-to {:.1f} victim {}",
+                    bot->GetName(), bg ? bg->GetName() : "", goalId, targetDist, bot->GetPositionZ() - z, goalId,
+                    bot->GetExactDist2d(&door), nudgeFrom, state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+            }
+
+            state.stalledMs = now;
+            state.stalledDist = targetDist;
         }
 
         return status;
