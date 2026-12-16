@@ -19,6 +19,7 @@
 #include "BotAI.h"
 #include "BotFollowGuards.h"
 #include "BotMovement.h"
+#include "BotBattlegroundAI.h"
 #include "BotEconomy.h"
 #include "engine/SpecStrategyRegistry.h"
 #include "engine/ActionEvaluator.h"
@@ -1591,6 +1592,24 @@ std::vector<Player*> BotMgr::GetOnlineBots() const
     return bots;
 }
 
+void BotMgr::ClearStaleBattlegroundMark(WorldSession* session)
+{
+    Player* bot = session ? session->GetPlayer() : nullptr;
+    if (!bot || !bot->IsInWorld() || !bot->InBattleground())
+        return;
+
+    // GetBattleground() resolves the id through BattlegroundMgr, so null here means the instance is
+    // already gone and the id is a leftover, not a live match.
+    if (bot->GetBattleground())
+        return;
+
+    bot->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false, TEAM_NEUTRAL);
+    BotBattlegroundAI::Forget(bot->GetGUID());
+    BotMovement::ForceStopOwner(bot, MoveOwner::Battleground);
+    LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()),
+        "BotMgr: cleared a battleground mark on '{}' whose instance no longer exists.", bot->GetName());
+}
+
 void BotMgr::TryFollowLeaderAcrossMaps(WorldSession* session)
 {
     Player* bot = session->GetPlayer();
@@ -1619,10 +1638,11 @@ void BotMgr::TryFollowLeaderAcrossMaps(WorldSession* session)
     if (!leader->IsAlive() || leader->HasPlayerFlag(PLAYER_FLAGS_GHOST))
         return;
 
-    // Inside a battleground or arena the battleground AI plays the bot (BotBattlegroundAI). Teleporting it to the group leader on top of that, as this
-    // did once the bot was further than 100 yards from the leader, made the two fight: the bot was pulled back to the leader every few seconds. A
-    // bot and a leader in different battlegrounds, or one in and one out, cannot be brought together by a plain teleport anyway.
-    if (bot->InBattleground() || leader->InBattleground())
+    // Inside the same live battleground the battleground AI plays the bot (BotBattlegroundAI), so this must not fight it. The check has to be
+    // "both really in that one battleground": a one-sided InBattleground() also fired for a mark whose instance was already gone
+    // (ClearStaleBattlegroundMark covers that), which parked the teleport forever.
+    Battleground* botBattleground = bot->GetBattleground();
+    if (botBattleground && botBattleground == leader->GetBattleground())
         return;
 
     if (!NeedsTeleportToLeader(bot, leader))
@@ -4644,6 +4664,12 @@ void BotMgr::Update(uint32 diff)
             DoAcceptGuildInvite(session);
         }
     }
+
+    // Stale battleground marks first: a mark whose instance is gone would keep the whole
+    // InBattleground() family of gates shut for the rest of the session (see
+    // ClearStaleBattlegroundMark).
+    for (WorldSession* session : _botSessions)
+        ClearStaleBattlegroundMark(session);
 
     // Cross-map/instance follow: checked every tick, throttled implicitly by
     // TryFollowLeaderAcrossMaps' own early-out once map+instance already match. Keeps a bot

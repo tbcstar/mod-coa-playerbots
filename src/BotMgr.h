@@ -606,6 +606,11 @@ private:
     // see AGENTS.md for what's confirmed vs. still-to-verify there.
     void TryFollowLeaderAcrossMaps(WorldSession* session);
 
+    // Clears a battleground mark left behind by an instance that no longer exists. Nothing else on
+    // the core side does it for a bot, because only a real map removal runs
+    // Battleground::RemovePlayerAtLeave, and a marked bot may never have landed on that map.
+    void ClearStaleBattlegroundMark(WorldSession* session);
+
     // Checked every tick for every ghosted bot not already mid-teleport and not in a
     // battleground: if the bot's own corpse is on a different map than the bot currently is
     // (a dungeon's nearest graveyard can be outside the instance entirely -- confirmed live in
