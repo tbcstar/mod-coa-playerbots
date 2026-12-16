@@ -11,3 +11,4 @@ Long flag runs now go in two legs, first to the door of the base they are headin
 
 In a flag battleground a bot with a flag to reach also stops starting fights of its own: it answers whoever attacks it and
 keeps walking, where a bot that stayed on the objective used to stop for any enemy within thirty yards.
+A flag-room approach that neither reaches the target nor is refused now leaves one line every 30 seconds (step goal-waited while still far out, step door-blocked when the walk from the door is refused) instead of stalling silently, and a refused door leg alternates a 4-yard side step.

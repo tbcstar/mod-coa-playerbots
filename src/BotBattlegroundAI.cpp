@@ -1,4 +1,4 @@
-/*
+﻿/*
  * mod-coa-playerbots
  *
  * Tactical Battleground AI for CoA Companions.
@@ -58,6 +58,10 @@ struct BotBGState
     uint32 flagTraceMs = 0;         // WSG: one distance trace per bot per 30 s while the enemy flag stands at its base
     int32 routeIndex = -1;          // waypoint of a long march (Alterac Valley road)
     int8 rushLoggedNode = -1;       // last node whose final-approach exemption was logged once
+    uint32 goalWaitedMs = 0;        // WSG: one far-approach attribution line per bot per 30 s
+    uint32 doorBlockedMs = 0;       // WSG: one blocked-door line per bot per 30 s, with the nudge already tried
+    uint32 targetLegMs = 0;         // WSG: one target-leg line per bot per 30 s, so the door leg and the target leg are countable
+    float doorNudge = 0.0f;         // lateral offset tried when the walk from the door to the flag keeps failing
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -433,17 +437,60 @@ Position const BG_WSG_FlagRoomDoors[2] = { Position(1487.0f, 1476.0f, 352.19f, 0
 // Two-leg travel into a Warsong Gulch flag room: the door of the base that holds the target first, then the target itself. One
 // direct leg lets the router give up on the last stretch of a rebuilt map (map 1682), which left the flag stand about 20 yards
 // away in the field; this is the same "touch the threshold before the goal" idea as the Arathi Basin objectiveRush radius below.
-static NavStatus TravelIntoFlagRoom(Player* bot, uint64 goalId, float x, float y, float z, float acceptRadius)
+// The far leg and the door leg both write one throttled line so a stall is always attributable, and a refused door leg alternates a
+// small lateral offset instead of standing still.
+static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground* bg, uint64 goalId, float x, float y, float z,
+    float acceptRadius)
 {
     Position const target(x, y, z, 0.0f);
     Position const& door = target.GetExactDist2d(&BG_WSG_FlagRoomDoors[0]) <= target.GetExactDist2d(&BG_WSG_FlagRoomDoors[1])
         ? BG_WSG_FlagRoomDoors[0]
         : BG_WSG_FlagRoomDoors[1];
+    float const targetDist = bot->GetExactDist2d(&target);
     bool const nearDoor = bot->GetExactDist2d(&door) <= 8.0f;
-    bool const farFromTarget = bot->GetExactDist2d(&target) > 25.0f;
+    bool const farFromTarget = targetDist > 25.0f;
+    uint32 const now = getMSTime();
+
     if (!nearDoor && farFromTarget)
+    {
+        if (BgLogEnabled() && (!state.goalWaitedMs || getMSTimeDiff(state.goalWaitedMs, now) > 30000))
+        {
+            state.goalWaitedMs = now;
+            LOG_INFO("module.coa-playerbots.bg",
+                "BG goal bot {} bg {} node {} step goal-waited leg=door why=far-from-flag dist-to-flag xy {:.1f} dz {:.1f} goal {} door-dist {:.1f} victim {} team {}",
+                bot->GetName(), bg ? bg->GetName() : "", goalId, targetDist, bot->GetPositionZ() - z, goalId,
+                bot->GetExactDist2d(&door), bot->GetVictim() ? bot->GetVictim()->GetName() : "-", uint32(bot->GetTeamId()));
+        }
+
         return Travel(bot, goalId, door.GetPositionX(), door.GetPositionY(), door.GetPositionZ(), 3.0f);
-    return Travel(bot, goalId, x, y, z, acceptRadius);
+    }
+
+    NavStatus const status = Travel(bot, goalId, x + state.doorNudge, y, z, acceptRadius);
+    if (status != NavStatus::Blocked)
+    {
+        if (BgLogEnabled() && (!state.targetLegMs || getMSTimeDiff(state.targetLegMs, now) > 30000))
+        {
+            state.targetLegMs = now;
+            LOG_INFO("module.coa-playerbots.bg",
+                "BG goal bot {} bg {} node {} step approach leg=target ok 1 dist-to-flag xy {:.1f} dz {:.1f} goal {} door-dist {:.1f} nudge {:.1f} victim {}",
+                bot->GetName(), bg ? bg->GetName() : "", goalId, targetDist, bot->GetPositionZ() - z, goalId,
+                bot->GetExactDist2d(&door), state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+        }
+
+        return status;
+    }
+
+    if (BgLogEnabled() && (!state.doorBlockedMs || getMSTimeDiff(state.doorBlockedMs, now) > 30000))
+    {
+        state.doorBlockedMs = now;
+        LOG_INFO("module.coa-playerbots.bg",
+            "BG goal bot {} bg {} node {} step door-blocked leg=target why=no-path door ({:.1f} {:.1f} {:.1f}) door-dist {:.1f} target-dist {:.1f} nudge {:.1f} victim {}",
+            bot->GetName(), bg ? bg->GetName() : "", goalId, door.GetPositionX(), door.GetPositionY(), door.GetPositionZ(),
+            bot->GetExactDist2d(&door), targetDist, state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+        state.doorNudge = state.doorNudge == 0.0f ? 4.0f : 0.0f;
+    }
+
+    return status;
 }
 
 bool BotBattlegroundAI::TryMountForTravel(Player* bot)
@@ -1016,7 +1063,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         if (distHome > 5.0f)
         {
             BgGoalLog(bot, state, diff, "WSG", 0, "wants-carry-flag-home", false, distHome);
-            TravelIntoFlagRoom(bot, 0xA100, homeX, homeY, homeZ, 3.0f);
+            TravelIntoFlagRoom(bot, state, bg, 0xA100, homeX, homeY, homeZ, 3.0f);
         }
         else
         {
@@ -1081,7 +1128,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         {
             TryMountForTravel(bot);
             BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-home-room", false, distHome);
-            TravelIntoFlagRoom(bot, 0xA103, homeX, homeY, homeZ, 12.0f);
+        TravelIntoFlagRoom(bot, state, bg, 0xA103, homeX, homeY, homeZ, 12.0f);
         }
         else
         {
@@ -1127,12 +1174,12 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         if (distXy <= 15.0f && distZ > 4.0f)
         {
             // Planar arrival on the wrong floor: pull the arrival radius in so the navmesh finishes the ramp instead of stopping below the stand.
-            TravelIntoFlagRoom(bot, 0xA104, enemyX, enemyY, enemyZ, 0.5f);
+            TravelIntoFlagRoom(bot, state, bg, 0xA104, enemyX, enemyY, enemyZ, 0.5f);
             return;
         }
 
         BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-enemy-flag", false, distXy);
-        TravelIntoFlagRoom(bot, 0xA104, enemyX, enemyY, enemyZ, 1.5f);
+        TravelIntoFlagRoom(bot, state, bg, 0xA104, enemyX, enemyY, enemyZ, 1.5f);
         return;
     }
 
