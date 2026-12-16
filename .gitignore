@@ -21,9 +21,8 @@ bin/
 # Repack local binaries
 dist/bin/
 
-# Local AzerothCore module build mirrors
-/conf/
-/src/
+# Local AzerothCore module build mirrors live outside the tracked sources;
+# /conf/ and /src/ are the module's real sources and must stay trackable.
 
 # Private local training server configuration and reports
 .agents/training-live/
