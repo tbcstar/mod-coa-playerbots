@@ -142,6 +142,12 @@ namespace BotMovement
     // Periodic watchdog update: checks airborne safety, mount state, and movement health.
     void Update(Player* bot, uint32 diff);
 
+    // A bot has no client to report that it landed, so MOVEMENTFLAG_FALLING and Player's last-fall height stay behind it for good. Every
+    // "is this player falling?" gate then refuses it -- LFG teleports (LFG_TELEPORTERROR_FALLING) and this file's own safe-position recording.
+    void SyncFallState(Player* bot);
+    // Same, for a caller that has already resolved the ground height under the bot (no terrain query).
+    void SyncFallState(Player* bot, float groundZ);
+
     // Attempts to navigate back to a confirmed safe position from recent history.
     bool BacktrackToSafePosition(Player* bot, MoveOwner owner);
 

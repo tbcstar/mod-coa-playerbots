@@ -2578,6 +2578,7 @@ namespace BotMovement
         float by = bot->GetPositionY();
         float bz = bot->GetPositionZ();
         float groundZ = ResolveGroundZ(bot, bx, by, bz);
+        SyncFallState(bot, groundZ);
 
         {
             std::lock_guard<std::mutex> lock(shard.mutex);
@@ -2672,6 +2673,43 @@ namespace BotMovement
         ResolveMountCast(bot);
     }
 
+    namespace
+    {
+        // A bot in a vehicle, flying, swimming, in a taxi or still on a fall/jump spline really is off the ground.
+        bool StandingOnGround(Player* bot, float groundZ)
+        {
+            if (!bot || !bot->IsInWorld() || !bot->GetMap() || bot->IsInFlight() || bot->GetVehicle() || bot->IsInWater() || bot->IsFlying())
+                return false;
+            if (!bot->movespline->Finalized())
+                return false;
+            return std::abs(bot->GetPositionZ() - groundZ) < 2.0f;
+        }
+    }
+
+    void SyncFallState(Player* bot, float groundZ)
+    {
+        // A landing packet clears both marks below; a bot sends none, so they only ever go stale.
+        bool const fallClaimed = bot->Unit::IsFalling() || bot->HasUnitState(UNIT_STATE_JUMPING);
+        if (fallClaimed && StandingOnGround(bot, groundZ))
+        {
+            bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR);
+            bot->ClearUnitState(UNIT_STATE_JUMPING);
+        }
+        // Player::IsFalling() is a height test against that last fall, so downhill walking alone keeps it answering yes.
+        if (!bot->Unit::IsFalling() && !bot->IsInFlight() && !bot->IsInWater())
+            bot->SetFallInformation(0, bot->GetPositionZ());
+    }
+
+    void SyncFallState(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || bot->IsInFlight() || bot->GetVehicle() || bot->IsInWater() || bot->IsFlying())
+            return;
+        // Ask the terrain only when the state actually claims a fall; the height sync is a plain assignment and runs every time.
+        bool const fallClaimed = bot->Unit::IsFalling() || bot->HasUnitState(UNIT_STATE_JUMPING);
+        float const groundZ = fallClaimed ? ResolveGroundZ(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) : INVALID_HEIGHT;
+        SyncFallState(bot, groundZ);
+    }
+
     std::string Describe(Player* bot)
     {
         if (!bot)
@@ -2704,10 +2742,29 @@ namespace BotMovement
         uint32 switchbacks = rItr != shard.requests.end() ? rItr->second.progress.legSwitchbacks : 0;
         uint8 noPathStrikes = rItr != shard.requests.end() ? rItr->second.consecutiveNoPath : 0;
 
+        // Distance to the leader is what a "the bots ran off" report is measured in, and the fall/safe-position state is why a bot stops
+        // recording recovery points at all -- both belong in the same line the owner already reads.
+        float leaderDist = -1.0f;
+        bool sameInstance = false;
+        if (Group* group = bot->GetGroup())
+        {
+            if (Player* leader = ObjectAccessor::FindConnectedPlayer(group->GetLeaderGUID()))
+            {
+                sameInstance = leader->GetMap() == bot->GetMap();
+                if (sameInstance)
+                    leaderDist = bot->GetDistance(leader);
+            }
+        }
+        size_t safeCount = 0;
+        auto safeItr = shard.safeHistories.find(bot->GetGUID());
+        if (safeItr != shard.safeHistories.end())
+            safeCount = safeItr->second.GetCount();
+
         return Acore::StringFormat(
             "cmdId={} owner={} mode={} state={} gen={} extCtrl={} target={} ranges=[{:.1f}, {:.1f}, ang={:.2f}] "
             "mountState={} pendingSpell={} cdLeft={}ms dismountReason={} navGoal={} navStage={} btAttempts={} "
-            "legDist={:.1f}yd distZ={:.1f}yd hold={} fail={} switchbacks={} noPathStrikes={}",
+            "legDist={:.1f}yd distZ={:.1f}yd hold={} fail={} switchbacks={} noPathStrikes={} "
+            "leaderDist={:.1f}yd sameInstance={} safePos={} falling={} jumping={}",
             cmdId, MoveOwnerName(owner), MoveModeName(mode), LocomotionStateName(state),
             uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()),
             IsExternallyControlled(bot),
@@ -2717,7 +2774,8 @@ namespace BotMovement
             lItr != shard.locomotion.end() ? lItr->second.chaseAngle : 0.0f,
             MountStateName(mState), pendingSpell, cooldownLeft, DismountReasonName(dReason),
             navGoal, navStage, btAttempts,
-            legDist, distZ, NavHoldReasonName(holdReason), NavFailureKindName(failKind), switchbacks, noPathStrikes);
+            legDist, distZ, NavHoldReasonName(holdReason), NavFailureKindName(failKind), switchbacks, noPathStrikes,
+            leaderDist, sameInstance, safeCount, bot->IsFalling(), bot->HasUnitState(UNIT_STATE_JUMPING));
     }
 
     std::string DescribeHistory(Player* bot)
