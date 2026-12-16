@@ -16,6 +16,7 @@
 #include "BotLfgFill.h"
 #include "BotAI.h"
 #include "BotMgr.h"
+#include "BotMovement.h"
 #include "BotSpawnRandom.h"
 #include "ClassSpecRoles.h"
 #include "Config.h"
@@ -520,10 +521,9 @@ void RetryLfgTeleport(Player* bot, Group* grp)
         bot->IsFlying(), bot->IsMounted());
     if (bot->IsMounted())
         bot->Dismount();
-    // A bot has no client to report that it landed, so a "falling" flag left over from a flight or a knock-back stays up for good, and LFGMgr
-    // refuses to teleport a falling player (LFG_TELEPORTERROR_FALLING). The bot is about to leave this spot anyway.
-    if (bot->IsFalling())
-        bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR);
+    // LFGMgr::TeleportPlayer refuses a player that Player::IsFalling() calls falling (that reads the last-fall height, not the movement flag),
+    // and a bot can never clear that itself. A retry that cannot pass this check is the same retry twelve times over.
+    BotMovement::SyncFallState(bot);
     sLFGMgr->TeleportPlayer(bot, false);
 }
 
