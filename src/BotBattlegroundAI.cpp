@@ -563,7 +563,8 @@ static bool IsFlagCarrier(Player* bot)
 // True when this bot should stop travelling and let the normal combat / healing logic run this tick. Before this, a bot walking to an
 // objective never got to cast at anyone unless something had already put an enemy in its target slot, and a healer never healed
 // while moving, so bots crossed whole fights doing nothing.
-static bool ShouldFight(Player* bot, Battleground* bg, BotBGState& state, uint32 diff, float engageRadius)
+// acquisitionAllowed is false for a bot whose job is to walk a flag: it answers what attacks it, but does not start a fight on the way.
+static bool ShouldFight(Player* bot, Battleground* bg, BotBGState& state, uint32 diff, float engageRadius, bool acquisitionAllowed)
 {
     if (state.engageHoldMs > diff)
         state.engageHoldMs -= diff;
@@ -607,7 +608,7 @@ static bool ShouldFight(Player* bot, Battleground* bg, BotBGState& state, uint32
     // Proactive acquisition. With an objective in hand the radius shrinks to arm's length: chasing every enemy within 30 yards is what
     // kept a whole team in the middle of the map. Attackers are handled above, so the bot still fights back instead of walking through a
     // fight it is already in, it just does not start a new one on the way to its base.
-    if (BotBattlegroundAI::FindHostilePvPTarget(bot, engageRadius))
+    if (acquisitionAllowed && BotBattlegroundAI::FindHostilePvPTarget(bot, engageRadius))
     {
         state.engageHoldMs = 3000;
         return true;
@@ -733,6 +734,13 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     // already has and the attacker list that refreshes engageHoldMs every tick; a 20 yard enemy used to keep a bot 150 yards from its base.
     float const engageRadius = objectivePending ? 12.0f : 30.0f;
 
+    // A flag battleground leaves every one of its bots with a flag to reach, so there an objective holder gives up proactive
+    // acquisition entirely and only answers its attackers (see ShouldFight). Measured on 253: bots walked to within 21 yards of the
+    // Warsong Gulch flag stand and stopped there, because the enemy they found at the door counted as a target. Arathi Basin keeps
+    // acquisition: its objectiveRush radius above already outranks combat in the last 20 yards, and the basin runs that reached a
+    // 630-630 score did so with acquisition on.
+    bool const flagObjective = objectivePending && (bg->GetCreditTypeID() == BATTLEGROUND_WS || bg->GetCreditTypeID() == BATTLEGROUND_EY);
+
     // Final approach: within 20 yards of the base this bot was assigned the objective outranks the fight outright. The 12 yard arm's length rule alone
     // never lets anyone arrive: in a 21 bot brawl both teams stand on the same base, so every tick of every bot has an enemy inside
     // 12 yards (measured on 253: bots on the Blacksmith, zero clicks, 0-0). Past 20 yards the rule above is unchanged.
@@ -758,7 +766,7 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
         }
     }
 
-    if (ShouldFight(bot, bg, state, diff, engageRadius))
+    if (ShouldFight(bot, bg, state, diff, engageRadius, !flagObjective))
     {
         if (!objectiveCritical && !objectiveRush)
         {
