@@ -564,9 +564,9 @@ void ProcessGroupRoleChecks()
         if (groupState == lfg::LFG_STATE_ROLECHECK)
         {
             RoleCheckWatch& watch = roleCheckWatches[groupGuid];
-            for (GroupReference* itr = bot->GetGroup()->GetFirstMember(); itr; itr = itr->next())
-                if (Player* member = itr->GetSource())
-                    watch.members.insert(member->GetGUID().GetCounter());
+            // Member slots keep offline members, so a member that dropped mid-check still shows up as unanswered.
+            for (Group::MemberSlot const& slot : bot->GetGroup()->GetMemberSlots())
+                watch.members.insert(slot.guid.GetCounter());
         }
         else
         {
