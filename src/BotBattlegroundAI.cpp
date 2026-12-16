@@ -54,6 +54,7 @@ struct BotBGState
     bool defender = false;          // holds a node its team already owns
     std::string lastLogged;
     uint32 snapshotMs = 0;
+    uint32 goalLogMs = 30000;       // logs the first objective attempt immediately, then at most one line per 30 s
     int32 routeIndex = -1;          // waypoint of a long march (Alterac Valley road)
 };
 
@@ -124,6 +125,78 @@ void BgLog(Player* bot, BotBGState& state, char const* what)
     state.lastLogged = what;
     LOG_INFO("module.coa-playerbots.bg", "BG bot {} (class {} role {}) {}", bot->GetName(), uint32(bot->getClass()),
         uint32(BotAI::GetRole(bot->GetGUID())), what);
+}
+
+// Distance from the bot to the base it was assigned, or 0 when its objective is a flag rather than a base.
+float NodeDistance(Player* bot, BotBGState const& state)
+{
+    if (state.assignedNode < 0 || state.assignedNode >= int8(BG_AB_DYNAMIC_NODES_COUNT))
+        return 0.0f;
+    uint8 const node = uint8(state.assignedNode);
+    return bot->GetDistance2d(BG_AB_NodePositions[node][0], BG_AB_NodePositions[node][1]);
+}
+
+// CoaBots.BattlegroundAI.Capture = 0 turns the objective actions off: the bots still walk to the flags, but never take a base or a flag,
+// i.e. the behaviour before this switch existed. Default on.
+bool BgCaptureEnabled()
+{
+    // Read on every call so .reload config flips the behaviour of a running battleground, which is what the acceptance run needs: the
+    // same build can then take the before and the after side of the comparison without a restart.
+    return sConfigMgr->GetOption<bool>("CoaBots.BattlegroundAI.Capture", true);
+}
+
+// CoaBots.BattlegroundAI.OpeningSpell = 1 takes Arathi Basin banners by casting "Opening" (21651) instead of calling the click handler.
+// The click handler is the default because one click is all a base needs and an 8 s cast is easy to interrupt; the cast stays available
+// for A/B comparison and for clients that really use it. Never enable both paths for a case: the click path is the fallback.
+bool BgOpeningSpellEnabled()
+{
+    return sConfigMgr->GetOption<bool>("CoaBots.BattlegroundAI.OpeningSpell", false);
+}
+
+// CoaBots.BattlegroundAI.ObjectivePriority = 1 lets a bot that has a base to take or a flag to move walk there instead of chasing the
+// first enemy within 30 yards, which is what held the measured match at 0:0 with every bot 75 to 162 yards from the nearest base. It
+// still answers whoever attacks it and whoever stands within 12 yards, so it does not stand in a base being hit; = 0 restores the old
+// acquisition radius for A/B comparison.
+bool BgObjectivePriorityEnabled()
+{
+    return sConfigMgr->GetOption<bool>("CoaBots.BattlegroundAI.ObjectivePriority", true);
+}
+
+// One structured line per bot per 30 s at each step of an objective: which battleground, which node, what step of the action it got to,
+// whether that worked and how far away it stands. This is what answers "did it not get there, did it never start, or did it get there and
+// fail to click" without a debugger.
+void BgGoalLog(Player* bot, BotBGState& state, uint32 diff, char const* bgName, int node, char const* step, bool ok, float yd)
+{
+    if (!BgLogEnabled())
+        return;
+    state.goalLogMs += diff;
+    if (state.goalLogMs < 30000)
+        return;
+    state.goalLogMs = 0;
+    LOG_INFO("module.coa-playerbots.bg", "BG goal bot {} bg {} node {} step {} ok {} dist {:.1f} team {} mounted {} moving {} spell {}",
+        bot->GetName(), bgName, node, step, ok ? 1 : 0, yd, uint32(bot->GetTeamId()), bot->IsMounted() ? 1 : 0,
+        bot->isMoving() ? 1 : 0, bot->IsNonMeleeSpellCast(false) ? 1 : 0);
+}
+
+// Why an objective is not moving: the bot was held back by a fight instead of walking to it. This is a permanent observation field, not a
+// leftover: a match in which every bot was gated out of the objective handler produced exactly the same log as a match in which the bots had
+// no base to go to, and that ambiguity cost a whole acceptance round. Same 30 s throttle as the other goal lines.
+void BgGoalBlocked(Player* bot, BotBGState& state, uint32 diff, Battleground* bg, char const* blockedBy)
+{
+    if (!BgLogEnabled())
+        return;
+
+    // keep the step field greppable: "blocked-by=victim" / "blocked-by=combat"
+    char step[64] = {};
+    std::snprintf(step, sizeof(step), "blocked-by=%s", blockedBy);
+    char const* bgName = bg->GetBgTypeID(true) == BATTLEGROUND_AB ? "AB" : "BG";
+    state.goalLogMs += diff;
+    if (state.goalLogMs < 30000)
+        return;
+    state.goalLogMs = 0;
+    LOG_INFO("module.coa-playerbots.bg", "BG goal bot {} bg {} node {} step {} ok 0 dist {:.1f} team {} mounted {} moving {} spell {}",
+        bot->GetName(), bgName, int(state.assignedNode), step, NodeDistance(bot, state), uint32(bot->GetTeamId()),
+        bot->IsMounted() ? 1 : 0, bot->isMoving() ? 1 : 0, bot->IsNonMeleeSpellCast(false) ? 1 : 0);
 }
 
 uint32 GetRacialGroundMount(Player* bot)
@@ -234,6 +307,49 @@ static bool CaptureBanner(Player* bot, GameObject* banner)
             LOG_INFO("module.coa-playerbots.bg", "BG bot {} casts Opening on banner entry {} type {} at {:.1f} yd: result {}", bot->GetName(),
                 banner->GetEntry(), uint32(banner->GetGoType()), bot->GetDistance(banner), uint32(result));
     }
+    return true;
+}
+
+// The objective hand-over itself: give the server the click a player would send. It is idempotent (an owned base, or a base the same
+// team already contests, refuses the next click), so it is safe to call every tick while the bot stands on the pole.
+// Arathi Basin banners are goobers whose Use() only fires the goober's own spell, so they go straight to the battleground click handler;
+// flags go through GameObject::Use(), which dispatches by entry (Warsong/Silverwing flag, Eye of the Storm flags, dropped flags) and
+// calls the same handler after the faction and state checks.
+static bool ClickBattlegroundObject(Player* bot, Battleground* bg, GameObject* go, char const*& step)
+{
+    step = "no-object";
+    if (!bot || !bg || !go || !go->isSpawned())
+        return false;
+    step = "go-state";
+    if (go->GetGoState() != GO_STATE_READY)
+        return false;
+    step = "not-usable";
+    if (!bot->CanUseBattlegroundObject(go))
+        return false;
+    step = "out-of-range";
+    if (bot->GetDistance(go) > 9.0f) // the click itself demands 10 yd of the object and of the node it belongs to
+        return false;
+    if (bot->IsMounted())
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+    if (bot->IsInDisallowedMountForm())
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    if (bot->isMoving())
+        bot->StopMoving();
+    BotMovement::ForceReleaseOwner(bot, MoveOwner::Battleground);
+    GameObjectTemplate const* info = go->GetGOInfo();
+    step = "use";
+    if (info && (info->type == GAMEOBJECT_TYPE_FLAGSTAND || info->type == GAMEOBJECT_TYPE_FLAGDROP))
+    {
+        go->Use(bot);
+        return true;
+    }
+    if (BgOpeningSpellEnabled())
+    {
+        step = "opening-cast";
+        return CaptureBanner(bot, go);
+    }
+    step = "click-handler";
+    bg->EventPlayerClickedOnFlag(bot, go);
     return true;
 }
 
@@ -378,7 +494,7 @@ static bool IsFlagCarrier(Player* bot)
 // True when this bot should stop travelling and let the normal combat / healing logic run this tick. Before this, a bot walking to an
 // objective never got to cast at anyone unless something had already put an enemy in its target slot, and a healer never healed
 // while moving, so bots crossed whole fights doing nothing.
-static bool ShouldFight(Player* bot, Battleground* bg, BotBGState& state, uint32 diff)
+static bool ShouldFight(Player* bot, Battleground* bg, BotBGState& state, uint32 diff, float engageRadius)
 {
     if (state.engageHoldMs > diff)
         state.engageHoldMs -= diff;
@@ -404,9 +520,12 @@ static bool ShouldFight(Player* bot, Battleground* bg, BotBGState& state, uint32
         }
     }
 
+    // The attacker list keeps a bot in combat mode for 3 s after every hit, so an enemy shooting from 20 yards refreshed it forever. With
+    // an objective in hand only attackers at arm's length count: the bot answers the fight it is in, not one it can walk out of.
     for (Unit* attacker : bot->getAttackers())
     {
-        if (attacker && attacker->IsAlive() && bot->IsValidAttackTarget(attacker) && (!carrier || bot->GetDistance(attacker) < 8.0f))
+        if (attacker && attacker->IsAlive() && bot->IsValidAttackTarget(attacker) && (!carrier || bot->GetDistance(attacker) < 8.0f) &&
+            bot->GetDistance(attacker) <= engageRadius)
         {
             state.engageHoldMs = 3000;
             return true;
@@ -416,7 +535,10 @@ static bool ShouldFight(Player* bot, Battleground* bg, BotBGState& state, uint32
     if (carrier)
         return false;
 
-    if (BotBattlegroundAI::FindHostilePvPTarget(bot, 30.0f))
+    // Proactive acquisition. With an objective in hand the radius shrinks to arm's length: chasing every enemy within 30 yards is what
+    // kept a whole team in the middle of the map. Attackers are handled above, so the bot still fights back instead of walking through a
+    // fight it is already in, it just does not start a new one on the way to its base.
+    if (BotBattlegroundAI::FindHostilePvPTarget(bot, engageRadius))
     {
         state.engageHoldMs = 3000;
         return true;
@@ -479,21 +601,87 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
         }
     }
 
+    // A bot that stands on the base it is taking, or that already carries a flag, keeps driving the objective even while something is
+    // shooting at it. That is the difference between a team that contests a base and a team that walks off it: one click starts the 60 s
+    // capture timer, and from then on the bot's job is to hold the pole, not to win a duel next to it.
+    bool objectiveCritical = false;
+    // Whether this bot has an objective worth walking to right now, anywhere on the map. Unlike objectiveCritical this is not a proximity
+    // test: it is the input that lets the objective win over proactive combat acquisition.
+    bool objectivePending = false;
+    if (BgCaptureEnabled())
+    {
+        // Warsong Flag / Silverwing Flag auras: the bot is the carrier, so it has to run home, not fight.
+        if (bot->HasAura(23333) || bot->HasAura(23335))
+        {
+            objectiveCritical = true;
+            objectivePending = true;
+        }
+        else if (bg->GetBgTypeID(true) == BATTLEGROUND_AB)
+        {
+            BattlegroundAB* ab = static_cast<BattlegroundAB*>(bg);
+            // A base worth taking is read from the battleground, not from state.assignedNode. That assignment is made inside
+            // HandleArathiBasin, so keying this gate on it made the guard depend on the very handler it guards: no bot ever got an objective,
+            // the handler was never entered, and a measured 21 bot match sat at 0-0 with zero handler entries for its whole 250 s.
+            for (uint8 i = 0; i < BG_AB_DYNAMIC_NODES_COUNT; ++i)
+                if (ab->GetCapturePointInfo(i)._ownerTeamId != bot->GetTeamId())
+                {
+                    objectivePending = true;
+                    break;
+                }
+
+            // Only while the base is not ours yet: a companion holding an owned base still has to defend it,
+            // and one that already took the base must be free to move on.
+            if (state.assignedNode >= 0 && state.assignedNode < int8(BG_AB_DYNAMIC_NODES_COUNT))
+            {
+                uint8 const node = uint8(state.assignedNode);
+                // Not ours and not yet contested by us: the only window in which one click still changes something. Once the 60 s timer
+                // runs, there is nothing left to do at the pole, so the bot goes back to fighting instead of standing there as a target.
+                CaptureABPointInfo const& point = ab->GetCapturePointInfo(node);
+                bool const contestedByUs = point._state == uint8(BG_AB_NODE_STATE_ALLY_CONTESTED) + uint8(bot->GetTeamId());
+                objectiveCritical = point._ownerTeamId != bot->GetTeamId() && !contestedByUs &&
+                    bot->GetDistance2d(BG_AB_NodePositions[node][0], BG_AB_NodePositions[node][1]) <= 12.0f;
+            }
+        }
+    }
+    // A Warsong Gulch or Eye of the Storm match always leaves a flag to reach: enemy flag on its base, own flag carried or dropped, or the
+    // room to hold. Those bots walk the flag instead of the middle of the map. Alterac Valley keeps the old acquisition radius: its
+    // objective is killing the other general, and the fight on the road to him is the objective.
+    if (!objectivePending && (bg->GetBgTypeID(true) == BATTLEGROUND_WS || bg->GetBgTypeID(true) == BATTLEGROUND_EY))
+        objectivePending = true;
+
+    if (!BgObjectivePriorityEnabled())
+        objectivePending = false;
+
+    // Engagement radius: with an objective in hand the bot only stops for a fight at arm's length. Both gates below use it, the victim it
+    // already has and the attacker list that refreshes engageHoldMs every tick; a 20 yard enemy used to keep a bot 150 yards from its base.
+    float const engageRadius = objectivePending ? 12.0f : 30.0f;
+
     // If bot already in combat defending itself, let combat continue
     if (bot->GetVictim() && bot->GetVictim()->IsAlive() && bot->IsValidAttackTarget(bot->GetVictim()))
     {
         if (bot->IsMounted())
             BotMovement::RequestDismount(bot, MoveOwner::Battleground, DismountReason::Combat);
-        return false;
+        if (!objectiveCritical && !(objectivePending && bot->GetDistance(bot->GetVictim()) > engageRadius))
+        {
+            if (objectivePending)
+                BgGoalBlocked(bot, state, diff, bg, "victim");
+            return false;
+        }
     }
 
-    if (ShouldFight(bot, bg, state, diff))
+    if (ShouldFight(bot, bg, state, diff, engageRadius))
     {
-        BgLog(bot, state, "fights");
-        if (bot->IsMounted())
-            BotMovement::RequestDismount(bot, MoveOwner::Battleground, DismountReason::Combat);
-        BotMovement::ForceReleaseOwner(bot, MoveOwner::Battleground);
-        return false;
+        if (!objectiveCritical)
+        {
+            if (objectivePending)
+                BgGoalBlocked(bot, state, diff, bg, "combat");
+            BgLog(bot, state, "fights");
+            if (bot->IsMounted())
+                BotMovement::RequestDismount(bot, MoveOwner::Battleground, DismountReason::Combat);
+            BotMovement::ForceReleaseOwner(bot, MoveOwner::Battleground);
+            return false;
+        }
+        BgLog(bot, state, "holds the objective while a fight goes on");
     }
 
     // Battleground Objectives have priority over proactive combat acquisition.
@@ -684,7 +872,7 @@ void BotBattlegroundAI::HandleEyeOfTheStorm(Player* bot, BattlegroundEY* bg, uin
     }
 }
 
-void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint32 /*diff*/)
+void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint32 diff)
 {
     BotBGState& state = s_bgStates[bot->GetGUID()];
     TeamId myTeam = bot->GetTeamId();
@@ -730,6 +918,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         float distHome = bot->GetDistance2d(homeX, homeY);
         if (distHome > 5.0f)
         {
+            BgGoalLog(bot, state, diff, "WSG", 0, "wants-carry-flag-home", false, distHome);
             Travel(bot, 0xA100, homeX, homeY, homeZ, 3.0f);
         }
         else
@@ -754,8 +943,12 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
                 if (dist > 25.0f)
                     TryMountForTravel(bot);
 
-                if (dist <= 8.0f && TryInteractWithBGObject(bot, droppedFlag))
+                if (dist <= 9.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, droppedFlag))
+                {
+                    BgGoalLog(bot, state, diff, "WSG", 0, "returned-own-flag", true, dist);
                     return;
+                }
+                BgGoalLog(bot, state, diff, "WSG", 0, "own-flag-approach", false, dist);
 
                 Travel(bot, 0xA101, droppedFlag->GetPositionX(), droppedFlag->GetPositionY(), droppedFlag->GetPositionZ(), 3.0f);
                 return;
@@ -790,6 +983,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         if (distHome > 30.0f)
         {
             TryMountForTravel(bot);
+            BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-home-room", false, distHome);
             Travel(bot, 0xA103, homeX, homeY, homeZ, 12.0f);
         }
         else
@@ -807,9 +1001,14 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         if (distToEnemyFlag > 30.0f)
             TryMountForTravel(bot);
 
-        if (enemyFlag && enemyFlag->isSpawned() && bot->GetDistance(enemyFlag) <= 8.0f && TryInteractWithBGObject(bot, enemyFlag))
+        if (enemyFlag && enemyFlag->isSpawned() && bot->GetDistance(enemyFlag) <= 9.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, enemyFlag))
+        {
+            BgGoalLog(bot, state, diff, "WSG", 1, "picked-up-enemy-flag", true, bot->GetDistance(enemyFlag));
             return;
+        }
+        BgGoalLog(bot, state, diff, "WSG", 1, "enemy-flag-approach", false, enemyFlag ? bot->GetDistance(enemyFlag) : 0.0f);
 
+        BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-enemy-flag", false, distToEnemyFlag);
         Travel(bot, 0xA104, enemyX, enemyY, enemyZ, 2.0f);
         return;
     }
@@ -949,6 +1148,9 @@ void BotBattlegroundAI::HandleArathiBasin(Player* bot, BattlegroundAB* bg, uint3
     }
 
     BgLog(bot, state, "goes to a base");
+    // Answers "is the objective branch running at all, and how far is the bot from its base": before this line a match in which the branch
+    // was never entered looked exactly like a match in which the bots could not reach a base.
+    BgGoalLog(bot, state, diff, "AB", int(node), "wants-travel-node", false, dist);
     if (dist > 30.0f)
         TryMountForTravel(bot);
 
@@ -956,7 +1158,11 @@ void BotBattlegroundAI::HandleArathiBasin(Player* bot, BattlegroundAB* bg, uint3
     // switching between "walk to the node" and "walk to the banner" every tick left the whole team thrashing on the spot).
     if (dist <= 40.0f)
     {
-        if (bg->GetCapturePointInfo(node)._ownerTeamId != myTeam)
+        CaptureABPointInfo const& point = bg->GetCapturePointInfo(node);
+        // Our team already contests this base: the click landed and the 60 s capture timer runs on its own. Re-clicking is refused by
+        // the battleground and keeps the bot pinned to the pole, so it holds the point instead.
+        bool const contestedByUs = point._state == uint8(BG_AB_NODE_STATE_ALLY_CONTESTED) + uint8(myTeam);
+        if (point._ownerTeamId != myTeam && !contestedByUs)
         {
             GameObject* nearest = nullptr;
             float nearestDist = 9999.0f;
@@ -977,12 +1183,23 @@ void BotBattlegroundAI::HandleArathiBasin(Player* bot, BattlegroundAB* bg, uint3
                 BgLog(bot, state, "captures a base");
                 if (nearestDist < 0.5f)
                 {
-                    // standing inside the pole: step off before casting
+                    // standing inside the pole: step off before clicking, the click wants a little distance
                     Travel(bot, 0xABB1 + node, nearest->GetPositionX() + 1.5f, nearest->GetPositionY() + 1.5f, nearest->GetPositionZ(), 0.8f);
                     return;
                 }
-                if (nearestDist <= 3.5f && CaptureBanner(bot, nearest))
-                    return;
+                if (nearestDist <= 9.0f && BgCaptureEnabled())
+                {
+                    char const* step = "-";
+                    bool clicked = ClickBattlegroundObject(bot, bg, nearest, step);
+                    // A "true" only means the click was sent: the handler refuses an owned or already contested base, and a node that
+                    // is still neutral afterwards was refused as well (gate not open yet, node out of reach). Log it the way it went.
+                    if (clicked && bg->GetCapturePointInfo(node)._state == uint8(BG_AB_NODE_STATE_NEUTRAL))
+                        clicked = false;
+                    BgGoalLog(bot, state, diff, "AB", int(node), step, clicked, nearestDist);
+                    if (clicked)
+                        return;
+                }
+                BgGoalLog(bot, state, diff, "AB", int(node), "approach", false, nearestDist);
                 Travel(bot, 0xABB0 + node, nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ(), 1.5f);
                 return;
             }
