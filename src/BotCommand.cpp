@@ -55,6 +55,16 @@ using namespace CoaDungeon;  // the scripted dungeon code, kept apart from mod-d
 
 using namespace Acore::ChatCommands;
 
+// A companion that appears or vanishes is otherwise untraceable: a GM chat command is never
+// written to Server.log, so record the requester next to the change itself.
+static void LogBotAdminRequest(ChatHandler* handler, char const* action, ObjectGuid::LowType charLowGuid)
+{
+    auto* session = handler ? handler->GetSession() : nullptr;
+    Player* issuer = session ? session->GetPlayer() : nullptr;
+    LOG_INFO("module.coa-playerbots", "BotMgr: '.bot {} {}' requested by {} (account {}).", action,
+        charLowGuid, issuer ? issuer->GetName() : "console", session ? session->GetAccountId() : 0);
+}
+
 class botcmd_commandscript : public CommandScript
 {
 public:
@@ -197,6 +207,7 @@ public:
     {
         if (RejectManualSpawnInOnDemand(handler, "spawnbot"))
             return true;
+        LogBotAdminRequest(handler, "spawnbot", charLowGuid);
         sBotMgr->SpawnBot(charLowGuid, handler);
         return true;
     }
@@ -751,6 +762,7 @@ public:
 
     static bool HandleBotDespawnCommand(ChatHandler* handler, ObjectGuid::LowType charLowGuid)
     {
+        LogBotAdminRequest(handler, "despawn", charLowGuid);
         sBotMgr->DespawnBot(charLowGuid, handler);
         return true;
     }
