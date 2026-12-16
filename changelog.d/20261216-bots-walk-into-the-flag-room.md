@@ -17,3 +17,4 @@ Each stage leaves at most one line every 30 seconds instead of stalling silently
 why=far-from-flag` while the flag is still far out, `step leg-blocked leg=<...> why=blocked-by-no-path` when the walk is refused,
 and `step leg-stalled leg=<...>` when the walk is accepted but the distance to that stage does not change. A refused or stalled
 stage rotates a 4-yard side step instead of standing at the threshold.A stalled stage is now measured against the stage the bot is walking to, and the floor and ramp stages no longer reset on every server tick: the lane used the basin node's instance id to decide when to reset, which is never set on the flag path, so each tick started the lane over and a stall could never be recorded.
+The stall and refusal lines now carry moving and mounted, so a walk that is reported as in progress but is not actually moving can be told from a walk that is dispatching movement.

@@ -530,9 +530,10 @@ static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground
             float const nudgeFrom = state.doorNudge;
             state.doorNudge = state.doorNudge >= 4.0f ? -4.0f : 4.0f;
             LOG_INFO("module.coa-playerbots.bg",
-                "BG goal bot {} bg {} node {} step leg-stalled leg={} stage-dist {:.1f} dist-to-flag xy {:.1f} dz {:.1f} goal {} nudge-from {:.1f} nudge-to {:.1f} travel {} victim {}",
+                "BG goal bot {} bg {} node {} step leg-stalled leg={} stage-dist {:.1f} dist-to-flag xy {:.1f} dz {:.1f} goal {} nudge-from {:.1f} nudge-to {:.1f} travel {} moving {} mounted {} victim {}",
                 bot->GetName(), bg ? bg->GetName() : "", goalId, legName, stageDist, targetDist, bot->GetPositionZ() - z, goalId, nudgeFrom,
-                state.doorNudge, NavStatusName(status), bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+                state.doorNudge, NavStatusName(status), bot->isMoving() ? 1 : 0, bot->IsMounted() ? 1 : 0,
+                bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
         }
 
         return status;
@@ -542,9 +543,10 @@ static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground
     {
         state.doorBlockedMs = now;
         LOG_INFO("module.coa-playerbots.bg",
-            "BG goal bot {} bg {} node {} step leg-blocked leg={} why=blocked-by-no-path stage ({:.1f} {:.1f} {:.1f}) stage-dist {:.1f} dist-to-flag xy {:.1f} nudge {:.1f} travel {} victim {}",
+            "BG goal bot {} bg {} node {} step leg-blocked leg={} why=blocked-by-no-path stage ({:.1f} {:.1f} {:.1f}) stage-dist {:.1f} dist-to-flag xy {:.1f} nudge {:.1f} travel {} moving {} mounted {} victim {}",
             bot->GetName(), bg ? bg->GetName() : "", goalId, legName, stage.GetPositionX(), stage.GetPositionY(), stage.GetPositionZ(),
-            stageDist, targetDist, state.doorNudge, NavStatusName(status), bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+            stageDist, targetDist, state.doorNudge, NavStatusName(status), bot->isMoving() ? 1 : 0, bot->IsMounted() ? 1 : 0,
+            bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
         state.doorNudge = state.doorNudge == 0.0f ? 4.0f : 0.0f;
     }
 
