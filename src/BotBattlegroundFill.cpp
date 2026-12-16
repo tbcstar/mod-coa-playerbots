@@ -227,7 +227,15 @@ bool JoinBotToQueue(Player* bot, BattlegroundTypeId bgTypeId, BattlegroundQueueT
         bot->UpdatePlayerSetting("coa.bot.gear", 0, 1);
         BotGear::Queue(bot);
     }
-    bot->AddBattlegroundQueueId(bgQueueTypeId);
+    if (bot->AddBattlegroundQueueId(bgQueueTypeId) >= PLAYER_MAX_BATTLEGROUND_QUEUES)
+    {
+        // Free slot was checked above, so this cannot normally happen; if it ever does, drop the
+        // registration instead of leaving a bot queued with no slot (a later join would register it
+        // twice and used to abort the worldserver).
+        bgQueue.RemovePlayer(bot->GetGUID(), false);
+        LOG_ERROR("module.coa-playerbots", "BotBGFill: bot '{}' had no free battleground queue slot after queueing; registration rolled back.", bot->GetName());
+        return false;
+    }
     sBattlegroundMgr->ScheduleQueueUpdate(0, 0, bgQueueTypeId, bgTypeId, bracketEntry->GetBracketId());
 
     LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "BotBGFill: bot '{}' (team {}) queued for bg type {}.",
@@ -588,6 +596,22 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
     }
 
     BattlegroundQueue& bgQueue = sBattlegroundMgr->GetBattlegroundQueue(bgQueueTypeId);
+
+    // The bot's own queue-id array only records a slot for the player that triggered the join, so a
+    // bot already registered by a group join still looks free here -- HasFreeBattlegroundQueueId
+    // above inspects that array, never the queue. Registering it again makes
+    // BattlegroundQueue::AddGroup see the same GUID twice, which used to abort the worldserver
+    // (see JoinBotToQueue's own comment). Ask the queue instead: it is the only authority on
+    // whether this GUID is already taken.
+    GroupQueueInfo existingGroupInfo;
+    if (bgQueue.GetPlayerGroupInfoData(bot->GetGUID(), &existingGroupInfo))
+    {
+        if (handler)
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' is already queued for battleground type {}."),
+                bot->GetName(), bgTypeId_);
+        return false;
+    }
+
     GroupQueueInfo* ginfo = bgQueue.AddGroup(bot, nullptr, bgTypeId, bracketEntry, 0, false, false, 0, 0);
     if (!ginfo)
         return false;
@@ -596,7 +620,16 @@ bool JoinBotToBattlegroundQueue(Player* bot, uint32 bgTypeId_, ChatHandler* hand
         bot->UpdatePlayerSetting("coa.bot.gear", 0, 1);
         BotGear::Queue(bot);
     }
-    bot->AddBattlegroundQueueId(bgQueueTypeId);
+    if (bot->AddBattlegroundQueueId(bgQueueTypeId) >= PLAYER_MAX_BATTLEGROUND_QUEUES)
+    {
+        // A slot was free when this function checked, so this can only happen if something else took
+        // it in between; drop the registration instead of leaving a bot queued with no slot of its own
+        // (that state is what let a later join register the same bot twice).
+        bgQueue.RemovePlayer(bot->GetGUID(), false);
+        if (handler)
+            handler->PSendSysMessage(BotStrings::Tr("BotMgr: bot '{}' has no free battleground queue slot."), bot->GetName());
+        return false;
+    }
 
     // Also watch the joining bot itself for its own invite so a bot-initiated test run (unlike
     // a real player, who accepts the invite popup themselves) actually completes the trip into
