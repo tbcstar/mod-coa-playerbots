@@ -1,0 +1,10 @@
+---
+area: bots
+type: fixed
+audience: players
+title: Warsong Gulch bots walk to the flag stand instead of stopping at the door
+---
+
+Warsong Gulch bots used to give up about twenty yards short of the flag stand, in the fight that gathers at the base door.
+Long flag runs now go in two legs, first to the door of the base they are heading into and then to the stand, the same
+"touch the threshold before the goal" idea the basin bots already use in their last twenty yards.

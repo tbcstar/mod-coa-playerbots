@@ -427,6 +427,25 @@ static NavStatus Travel(Player* bot, uint64 goalId, float x, float y, float z, f
     return BotMovement::Navigate(bot, MoveOwner::Battleground, goalId, x, y, z, acceptRadius, nullptr, true);
 }
 
+// Door waypoints in front of the two Warsong Gulch flag rooms (Alliance first, then Horde), taken from the base doors.
+Position const BG_WSG_FlagRoomDoors[2] = { Position(1487.0f, 1476.0f, 352.19f, 0.0f), Position(951.0f, 1441.0f, 345.62f, 0.0f) };
+
+// Two-leg travel into a Warsong Gulch flag room: the door of the base that holds the target first, then the target itself. One
+// direct leg lets the router give up on the last stretch of a rebuilt map (map 1682), which left the flag stand about 20 yards
+// away in the field; this is the same "touch the threshold before the goal" idea as the Arathi Basin objectiveRush radius below.
+static NavStatus TravelIntoFlagRoom(Player* bot, uint64 goalId, float x, float y, float z, float acceptRadius)
+{
+    Position const target(x, y, z, 0.0f);
+    Position const& door = target.GetExactDist2d(&BG_WSG_FlagRoomDoors[0]) <= target.GetExactDist2d(&BG_WSG_FlagRoomDoors[1])
+        ? BG_WSG_FlagRoomDoors[0]
+        : BG_WSG_FlagRoomDoors[1];
+    bool const nearDoor = bot->GetExactDist2d(&door) <= 8.0f;
+    bool const farFromTarget = bot->GetExactDist2d(&target) > 25.0f;
+    if (!nearDoor && farFromTarget)
+        return Travel(bot, goalId, door.GetPositionX(), door.GetPositionY(), door.GetPositionZ(), 3.0f);
+    return Travel(bot, goalId, x, y, z, acceptRadius);
+}
+
 bool BotBattlegroundAI::TryMountForTravel(Player* bot)
 {
     return BotMovement::RequestMount(bot, MoveOwner::Battleground);
@@ -989,7 +1008,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         if (distHome > 5.0f)
         {
             BgGoalLog(bot, state, diff, "WSG", 0, "wants-carry-flag-home", false, distHome);
-            Travel(bot, 0xA100, homeX, homeY, homeZ, 3.0f);
+            TravelIntoFlagRoom(bot, 0xA100, homeX, homeY, homeZ, 3.0f);
         }
         else
         {
@@ -1054,7 +1073,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         {
             TryMountForTravel(bot);
             BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-home-room", false, distHome);
-            Travel(bot, 0xA103, homeX, homeY, homeZ, 12.0f);
+            TravelIntoFlagRoom(bot, 0xA103, homeX, homeY, homeZ, 12.0f);
         }
         else
         {
@@ -1100,12 +1119,12 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         if (distXy <= 15.0f && distZ > 4.0f)
         {
             // Planar arrival on the wrong floor: pull the arrival radius in so the navmesh finishes the ramp instead of stopping below the stand.
-            Travel(bot, 0xA104, enemyX, enemyY, enemyZ, 0.5f);
+            TravelIntoFlagRoom(bot, 0xA104, enemyX, enemyY, enemyZ, 0.5f);
             return;
         }
 
         BgGoalLog(bot, state, diff, "WSG", 1, "wants-travel-enemy-flag", false, distXy);
-        Travel(bot, 0xA104, enemyX, enemyY, enemyZ, 1.5f);
+        TravelIntoFlagRoom(bot, 0xA104, enemyX, enemyY, enemyZ, 1.5f);
         return;
     }
 
