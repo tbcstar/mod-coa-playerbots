@@ -61,8 +61,9 @@ struct BotBGState
     uint32 goalWaitedMs = 0;        // WSG: one far-approach attribution line per bot per 30 s
     uint32 doorBlockedMs = 0;       // WSG: one blocked-door line per bot per 30 s, with the nudge already tried
     uint32 targetLegMs = 0;         // WSG: one target-leg line per bot per 30 s, so the door leg and the target leg are countable
-    uint32 stalledMs = 0;           // WSG: no-progress watch on the target leg
+    uint32 stalledMs = 0;           // WSG: no-progress watch on the current flag-room stage
     float stalledDist = 0.0f;       // WSG: distance to the target when the no-progress watch last reset
+    uint8 wsgLeg = 0;               // WSG: ramp -> floor -> target, kept per bot so the stage is logged and never re-entered backwards
     float doorNudge = 0.0f;         // lateral offset tried when the walk from the door to the flag keeps failing
 };
 
@@ -435,69 +436,105 @@ static NavStatus Travel(Player* bot, uint64 goalId, float x, float y, float z, f
     return BotMovement::Navigate(bot, MoveOwner::Battleground, goalId, x, y, z, acceptRadius, nullptr, true);
 }
 
-// Door waypoints in front of the two Warsong Gulch flag rooms (Alliance first, then Horde), taken from the base doors.
-Position const BG_WSG_FlagRoomDoors[2] = { Position(1487.0f, 1476.0f, 352.19f, 0.0f), Position(951.0f, 1441.0f, 345.62f, 0.0f) };
+// Warsong Gulch flag-room entrance waypoints, Alliance side first and Horde side second. The map 1682 mesh shows the entrance is not at
+// floor height: probing (1487,1476,352.19) sideways found the mesh descending 358.7 -> 356.8 -> 354.5 -> 353.0 -> 352.4 -> 352.3 as y grows
+// from 1476 to 1488, and (1486.8,1478.5,356.8) lands on it with a 0.0 yard gap. A waypoint at floor height under that ramp leaves the bot
+// pushing at the wall below it, which is what made the target leg run in place while Travel kept answering "not Blocked". Only the Alliance
+// entrance has been probed; on the Horde side the ramp and the floor waypoint are the old door point, so that side stages as before.
+Position const BG_WSG_FlagRoomRamp[2] = { Position(1486.8f, 1478.5f, 356.8f, 0.0f), Position(951.0f, 1441.0f, 345.62f, 0.0f) };
+Position const BG_WSG_FlagRoomFloor[2] = { Position(1486.0f, 1486.0f, 352.4f, 0.0f), Position(951.0f, 1441.0f, 345.62f, 0.0f) };
 
-// Two-leg travel into a Warsong Gulch flag room: the door of the base that holds the target first, then the target itself. One
-// direct leg lets the router give up on the last stretch of a rebuilt map (map 1682), which left the flag stand about 20 yards
-// away in the field; this is the same "touch the threshold before the goal" idea as the Arathi Basin objectiveRush radius below.
-// The far leg and the door leg both write one throttled line so a stall is always attributable, and a refused door leg alternates a
-// small lateral offset instead of standing still.
+// A flag room is entered in stages, and every line names the stage it belongs to: ramp (up the entrance), floor (inside the room below the
+// ramp), target (the flag stand itself). The stage is kept per bot so a bot in the middle of the room never walks back out to the ramp, and
+// so "which leg is the bot on" is a logged field rather than something to guess from a position.
+enum WsgRoomLeg : uint8
+{
+    WSG_LEG_RAMP = 0,
+    WSG_LEG_FLOOR = 1,
+    WSG_LEG_TARGET = 2
+};
+
+static char const* WsgRoomLegName(uint8 leg)
+{
+    switch (leg)
+    {
+        case WSG_LEG_RAMP:
+            return "ramp";
+        case WSG_LEG_FLOOR:
+            return "floor";
+        default:
+            return "target";
+    }
+}
+
+// Staged travel into a Warsong Gulch flag room. Each stage writes at most one line per 30 s, a stage that is refused rotates a lateral offset,
+// and a stage that is accepted but gains no ground is named as stalled: "not Blocked" is not proof of movement, only a shorter distance is.
 static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground* bg, uint64 goalId, float x, float y, float z,
     float acceptRadius)
 {
     Position const target(x, y, z, 0.0f);
-    Position const& door = target.GetExactDist2d(&BG_WSG_FlagRoomDoors[0]) <= target.GetExactDist2d(&BG_WSG_FlagRoomDoors[1])
-        ? BG_WSG_FlagRoomDoors[0]
-        : BG_WSG_FlagRoomDoors[1];
+    bool const allianceSide = target.GetExactDist2d(&BG_WSG_FlagRoomRamp[0]) <= target.GetExactDist2d(&BG_WSG_FlagRoomRamp[1]);
+    Position const& ramp = BG_WSG_FlagRoomRamp[allianceSide ? 0 : 1];
+    Position const& floorPoint = BG_WSG_FlagRoomFloor[allianceSide ? 0 : 1];
     float const targetDist = bot->GetExactDist2d(&target);
-    bool const nearDoor = bot->GetExactDist2d(&door) <= 8.0f;
-    bool const farFromTarget = targetDist > 25.0f;
     uint32 const now = getMSTime();
 
-    if (!nearDoor && farFromTarget)
+    if (bg && state.assignedInstance != bg->GetInstanceID())
     {
-        if (BgLogEnabled() && (!state.goalWaitedMs || getMSTimeDiff(state.goalWaitedMs, now) > 30000))
-        {
-            state.goalWaitedMs = now;
-            LOG_INFO("module.coa-playerbots.bg",
-                "BG goal bot {} bg {} node {} step goal-waited leg=door why=far-from-flag dist-to-flag xy {:.1f} dz {:.1f} goal {} door-dist {:.1f} victim {} team {}",
-                bot->GetName(), bg ? bg->GetName() : "", goalId, targetDist, bot->GetPositionZ() - z, goalId,
-                bot->GetExactDist2d(&door), bot->GetVictim() ? bot->GetVictim()->GetName() : "-", uint32(bot->GetTeamId()));
-        }
-
-        return Travel(bot, goalId, door.GetPositionX(), door.GetPositionY(), door.GetPositionZ(), 3.0f);
+        state.wsgLeg = WSG_LEG_RAMP;
+        state.stalledMs = 0;
+        state.doorNudge = 0.0f;
     }
 
-    NavStatus const status = Travel(bot, goalId, x + state.doorNudge, y, z, acceptRadius);
+    if (state.wsgLeg == WSG_LEG_RAMP && bot->GetExactDist2d(&ramp) <= 4.0f)
+        state.wsgLeg = WSG_LEG_FLOOR;
+    if (state.wsgLeg == WSG_LEG_FLOOR && bot->GetExactDist2d(&floorPoint) <= 4.0f)
+        state.wsgLeg = WSG_LEG_TARGET;
+
+    char const* legName = WsgRoomLegName(state.wsgLeg);
+    Position const& stage = state.wsgLeg == WSG_LEG_RAMP ? ramp : (state.wsgLeg == WSG_LEG_FLOOR ? floorPoint : target);
+    float const stageDist = bot->GetExactDist2d(&stage);
+    float const stageRadius = state.wsgLeg == WSG_LEG_TARGET ? acceptRadius : 3.0f;
+
+    if (BgLogEnabled() && targetDist > 25.0f && (!state.goalWaitedMs || getMSTimeDiff(state.goalWaitedMs, now) > 30000))
+    {
+        state.goalWaitedMs = now;
+        LOG_INFO("module.coa-playerbots.bg",
+            "BG goal bot {} bg {} node {} step goal-waited leg={} why=far-from-flag dist-to-flag xy {:.1f} dz {:.1f} goal {} stage-dist {:.1f} victim {} team {}",
+            bot->GetName(), bg ? bg->GetName() : "", goalId, legName, targetDist, bot->GetPositionZ() - z, goalId, stageDist,
+            bot->GetVictim() ? bot->GetVictim()->GetName() : "-", uint32(bot->GetTeamId()));
+    }
+
+    NavStatus const status = Travel(bot, goalId, stage.GetPositionX() + state.doorNudge, stage.GetPositionY(), stage.GetPositionZ(),
+        stageRadius);
     if (status != NavStatus::Blocked)
     {
         if (BgLogEnabled() && (!state.targetLegMs || getMSTimeDiff(state.targetLegMs, now) > 30000))
         {
             state.targetLegMs = now;
             LOG_INFO("module.coa-playerbots.bg",
-                "BG goal bot {} bg {} node {} step approach leg=target ok 1 dist-to-flag xy {:.1f} dz {:.1f} goal {} door-dist {:.1f} nudge {:.1f} victim {}",
-                bot->GetName(), bg ? bg->GetName() : "", goalId, targetDist, bot->GetPositionZ() - z, goalId,
-                bot->GetExactDist2d(&door), state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+                "BG goal bot {} bg {} node {} step approach leg={} ok 1 dist-to-flag xy {:.1f} dz {:.1f} goal {} stage-dist {:.1f} nudge {:.1f} victim {}",
+                bot->GetName(), bg ? bg->GetName() : "", goalId, legName, targetDist, bot->GetPositionZ() - z, goalId, stageDist,
+                state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
         }
 
         // The second shape of a silent stall: the walk is accepted (NavStatus is not Blocked, so the refusal branch below never runs) and
-        // the bot nevertheless makes no headway, which is why "door-blocked" stayed at zero while the target leg ran in place. Only progress
-        // on the target is proof of movement, so measure it: no yard gained in three seconds means stalled, whichever status was returned.
+        // the bot nevertheless makes no headway. Progress is measured against the current stage, not the flag, so a bot stuck on the ramp is
+        // reported on the ramp leg. A yard lost in three seconds is not progress either, hence the absolute difference.
         if (!state.stalledMs || getMSTimeDiff(state.stalledMs, now) > 3000)
         {
-            if (state.stalledMs && state.stalledDist - targetDist < 1.0f && BgLogEnabled())
+            if (state.stalledMs && std::fabs(state.stalledDist - stageDist) < 1.0f && BgLogEnabled())
             {
                 float const nudgeFrom = state.doorNudge;
                 state.doorNudge = state.doorNudge >= 4.0f ? -4.0f : 4.0f;
                 LOG_INFO("module.coa-playerbots.bg",
-                    "BG goal bot {} bg {} node {} step target-stalled leg=target xy {:.1f} dz {:.1f} goal {} door-dist {:.1f} nudge-from {:.1f} nudge-to {:.1f} victim {}",
-                    bot->GetName(), bg ? bg->GetName() : "", goalId, targetDist, bot->GetPositionZ() - z, goalId,
-                    bot->GetExactDist2d(&door), nudgeFrom, state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+                    "BG goal bot {} bg {} node {} step leg-stalled leg={} stage-dist {:.1f} dist-to-flag xy {:.1f} dz {:.1f} goal {} nudge-from {:.1f} nudge-to {:.1f} victim {}",
+                    bot->GetName(), bg ? bg->GetName() : "", goalId, legName, stageDist, targetDist, bot->GetPositionZ() - z, goalId,
+                    nudgeFrom, state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
             }
 
             state.stalledMs = now;
-            state.stalledDist = targetDist;
+            state.stalledDist = stageDist;
         }
 
         return status;
@@ -507,9 +544,9 @@ static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground
     {
         state.doorBlockedMs = now;
         LOG_INFO("module.coa-playerbots.bg",
-            "BG goal bot {} bg {} node {} step door-blocked leg=target why=no-path door ({:.1f} {:.1f} {:.1f}) door-dist {:.1f} target-dist {:.1f} nudge {:.1f} victim {}",
-            bot->GetName(), bg ? bg->GetName() : "", goalId, door.GetPositionX(), door.GetPositionY(), door.GetPositionZ(),
-            bot->GetExactDist2d(&door), targetDist, state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+            "BG goal bot {} bg {} node {} step leg-blocked leg={} why=blocked-by-no-path stage ({:.1f} {:.1f} {:.1f}) stage-dist {:.1f} dist-to-flag xy {:.1f} nudge {:.1f} victim {}",
+            bot->GetName(), bg ? bg->GetName() : "", goalId, legName, stage.GetPositionX(), stage.GetPositionY(), stage.GetPositionZ(),
+            stageDist, targetDist, state.doorNudge, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
         state.doorNudge = state.doorNudge == 0.0f ? 4.0f : 0.0f;
     }
 
