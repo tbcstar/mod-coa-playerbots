@@ -61,6 +61,28 @@ CoaBots.BGFill.Enable = 1
 # max-players-per-team (a genuinely full match); lower it to test with a smaller population.
 CoaBots.BGFill.TargetPlayersPerTeam = 0
 
+# Battleground objectives: bots walk to a base or a flag and really take it (an Arathi Basin banner, a
+# Warsong Gulch / Eye of the Storm flag) instead of only standing near the pole or leaving after one hit.
+# 0 = the bots still walk to the objectives but never take them, the behaviour before this switch existed.
+CoaBots.BattlegroundAI.Capture = 1
+
+# Objective priority: 1 (default) sends a bot that has a base to take or a flag to move there instead of
+# chasing the first enemy it sees within 30 yards, which pinned a whole team in the middle of the map
+# (measured: 21 bots, none closer than 75 yards to a base, score 0:0). The acquisition radius shrinks to 12
+# yards; the bot still answers whoever attacks it and healer support is unchanged. 0 = the old 30 yard
+# acquisition, for comparison or an emergency rollback.
+CoaBots.BattlegroundAI.ObjectivePriority = 1
+
+# How an Arathi Basin banner is taken: 0 (default) uses the server click handler, one click starts the 60
+# second capture timer; 1 casts "Opening" (21651) instead, the old 8 second cast that is easy to interrupt.
+# Kept for comparison only; do not rely on both paths at once.
+CoaBots.BattlegroundAI.OpeningSpell = 0
+
+# Objective log: one line the first time a bot attempts an objective, then at most one line per 30 seconds,
+# naming the battleground, the node, the step it reached, whether that worked and the distance in yards.
+# Answers "did it never start, did it not get there, or did it get there and fail to click". Default 0.
+CoaBots.BattlegroundAI.Log = 0
+
 # When enabled, a solo player queuing for a dungeon (not raid) via the Dungeon Finder is
 # automatically joined by bots for whichever of Tank/Healer/3x Damage their own role selection
 # doesn't already cover, so a full 5-man is ready immediately. Group joins and raids are out of
