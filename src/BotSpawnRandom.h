@@ -80,6 +80,13 @@ bool NeedsGearRefit(Player* bot);
 // Returns true when the gear was written. Bots below 60 keep the heirloom-only policy instead.
 bool GearUpSixtyBotForTierOne(Player* bot);
 
+// Level-cap group dressing: a bot that joins a party or raid is dressed against the leader's average
+// item level +10..15 (BotGearPolicy::GroupGearDelta*), replacing whatever it wore so the group sees
+// the tier it expects. Only the join event (and a leader change) calls this; leaving a group changes
+// nothing, and a repeat pass for the same target is a no-op. Returns true when the character was
+// written.
+bool GearUpSixtyBotForGroup(Player* bot, float leaderAverageItemLevel);
+
 // Training A/B only: strips all equipment and equips by the live gear-up logic (see the definition).
 void GearUpForTraining(Player* bot);
 

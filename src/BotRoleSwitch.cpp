@@ -5,6 +5,7 @@
 #include "BotAI.h"
 #include "ClassSpecRoles.h"
 #include "BotGear.h"
+#include "BotGearPolicy.h"
 #include "BotMgr.h"
 #include "Chat.h"
 #include "Config.h"
@@ -15,6 +16,7 @@
 #include "Player.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <unordered_map>
@@ -297,4 +299,106 @@ public:
 void AddSC_coa_bot_role_switch_script()
 {
     new CoaBotRoleSwitchScript();
+}
+
+// Level-cap group gear: a companion sees the leader's tier the moment it joins a party or raid --
+// see BotSpawn::GearUpSixtyBotForGroup and BotGearPolicy::GroupGearDelta{Low,High}. Leaving a group
+// deliberately changes nothing (the outfit that group asked for stays on), so the only events wired
+// here are the two that ask for a new outfit: a member arriving and a leadership change.
+// Lives in this file because src/ is a gitignored build mirror: a new .cpp would never be committed.
+namespace
+{
+    struct GroupDressing
+    {
+        uint32 groupGuid = 0;
+        float leaderAverageItemLevel = 0.0f;
+    };
+
+    // Bot guid -> (group, leader item level) it was last dressed for. This is the idempotence record:
+    // a re-invite, a reload or a swap of some other member must not re-roll a correct outfit.
+    std::unordered_map<uint32, GroupDressing> s_groupDressing;
+
+    bool GroupGearEnabled()
+    {
+        return sConfigMgr->GetOption<bool>("CoaBots.GroupGear.Enable", true) &&
+            sConfigMgr->GetOption<bool>("CoaBots.GroupGear.OnGroupJoin", true);
+    }
+
+    bool GroupGearOnlyRealPlayerGroups()
+    {
+        return sConfigMgr->GetOption<bool>("CoaBots.GroupGear.OnlyRealPlayerGroups", true);
+    }
+
+    float GroupLeaderAverageItemLevel(Group* group)
+    {
+        Player* leader = group->GetLeader();
+        return leader ? leader->GetAverageItemLevel() : 0.0f;
+    }
+
+    void DressBotForGroup(Group* group, ObjectGuid memberGuid)
+    {
+        Player* bot = ObjectAccessor::FindPlayer(memberGuid);
+        if (!bot || !bot->IsInWorld() || !sBotMgr->IsBotPlayer(bot) || bot->GetLevel() < BotGearPolicy::HeirloomLevelCap)
+            return;
+
+        float const leaderAverageItemLevel = GroupLeaderAverageItemLevel(group);
+        if (leaderAverageItemLevel <= 0.0f)
+            return;
+
+        uint32 const botGuid = bot->GetGUID().GetCounter();
+        GroupDressing& dressing = s_groupDressing[botGuid];
+        // Same group and same leader tier, with the band it chose still in force: a re-invite rather
+        // than a new group, so the outfit already belongs to it.
+        if (dressing.groupGuid == group->GetGUID().GetCounter() &&
+            std::abs(dressing.leaderAverageItemLevel - leaderAverageItemLevel) < 1.0f && BotGear::HasItemLevelBand(bot))
+            return;
+
+        if (!BotSpawn::GearUpSixtyBotForGroup(bot, leaderAverageItemLevel))
+            return;
+
+        dressing.groupGuid = group->GetGUID().GetCounter();
+        dressing.leaderAverageItemLevel = leaderAverageItemLevel;
+        LOG_DEBUG("module.coa-playerbots.gear",
+            "Group gear: '{}' keyed to group {} at leader average item level {:.1f}.", bot->GetName(),
+            group->GetGUID().ToString(), leaderAverageItemLevel);
+    }
+} // namespace
+
+class CoaBotGroupGearScript : public GroupScript
+{
+public:
+    CoaBotGroupGearScript()
+        : GroupScript("CoaBotGroupGear", { GROUPHOOK_ON_ADD_MEMBER, GROUPHOOK_ON_CHANGE_LEADER })
+    {
+    }
+
+    void OnAddMember(Group* group, ObjectGuid guid) override
+    {
+        if (!group || !GroupGearEnabled())
+            return;
+        if (GroupGearOnlyRealPlayerGroups() && !sBotMgr->HasRealPlayerMember(group))
+            return;
+        DressBotForGroup(group, guid);
+    }
+
+    // A new leader is a new target for everyone already inside, so each companion is rolled again
+    // against the new leader's item level instead of keeping the previous leader's outfit.
+    void OnChangeLeader(Group* group, ObjectGuid /*newLeaderGuid*/, ObjectGuid /*oldLeaderGuid*/) override
+    {
+        if (!group || !GroupGearEnabled())
+            return;
+        if (GroupGearOnlyRealPlayerGroups() && !sBotMgr->HasRealPlayerMember(group))
+            return;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (member)
+                DressBotForGroup(group, member->GetGUID());
+        }
+    }
+};
+
+void AddSC_coa_bot_group_gear_script()
+{
+    new CoaBotGroupGearScript();
 }

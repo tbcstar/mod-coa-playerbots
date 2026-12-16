@@ -39,6 +39,10 @@ bool queueLoaded = false;
 std::deque<uint32> pending;
 std::unordered_set<uint64> archivedEntries;
 uint32 throttle = 0;
+// Level-cap group band per bot (see BotGear::SetItemLevelBand): the outfit a group pass produced has
+// to stay acceptable for every later repair/refit pass, so the band outlives the pass that set it.
+// Only the next group replaces it; leaving a group deliberately changes nothing.
+std::unordered_map<uint64, BotGearPolicy::ItemLevelBand> groupBands;
 
 bool LoadCatalogue()
 {
@@ -158,12 +162,32 @@ bool Ready()
 
 namespace
 {
-// Why the levelling-era gate refuses an item (nullptr when it accepts).
-char const* RejectDetail(uint8 level, ItemTemplate const* item)
+// The band a grouped level-cap bot wears, or nullptr when it never joined a group (then the fixed
+// tier-one band decides, as before).
+BotGearPolicy::ItemLevelBand const* GroupBand(Player* bot)
+{
+    if (!bot)
+        return nullptr;
+    auto found = groupBands.find(bot->GetGUID().GetCounter());
+    return found == groupBands.end() ? nullptr : &found->second;
+}
+
+// Why the levelling-era gate refuses an item (nullptr when it accepts). `band` only applies at the
+// level cap: it is the group band when the bot wears one, and nullptr means the fixed tier-one band.
+char const* RejectDetail(uint8 level, ItemTemplate const* item, BotGearPolicy::ItemLevelBand const* band = nullptr)
 {
     if (!item)
         return "no-item";
-    if (!BotGearPolicy::FitsLevel(level, item->RequiredLevel, item->ItemLevel, item->Quality))
+    if (level >= BotGearPolicy::HeirloomLevelCap && band)
+    {
+        // A group band replaces the fixed item-level ceiling with the adjusted level it asks for: the
+        // realm's level-60 pool reaches raw item levels far above MaxItemLevel(60), and an epic scores
+        // raw minus 13, so the 92 ceiling would cap every band at an average of 79 (see
+        // BotGearPolicy::GroupGearMaxItemLevel). Usefulness and the level window still hold.
+        if (item->RequiredLevel > level || item->Quality > BotGearPolicy::MaxQuality(level))
+            return "fits-level";
+    }
+    else if (!BotGearPolicy::FitsLevel(level, item->RequiredLevel, item->ItemLevel, item->Quality))
         return "fits-level";
     if (item->HolidayId || item->Map || item->Area || BotAI::IsProfessionTool(item))
         return "event-or-tool";
@@ -176,7 +200,14 @@ char const* RejectDetail(uint8 level, ItemTemplate const* item)
     if ((item->InventoryType == INVTYPE_HEAD || item->InventoryType == INVTYPE_SHOULDERS) &&
         (!item->DisplayInfoID || missingEquipmentDisplays.count(item->DisplayInfoID)))
         return "display";
-    if (level >= BotGearPolicy::HeirloomLevelCap &&
+    if (level >= BotGearPolicy::HeirloomLevelCap && band)
+    {
+        // A group pass replaces the fixed tier-one band with the one it derived from the leader's item
+        // level; the level cap's quality ceiling has already been enforced by FitsLevel above.
+        if (!band->Contains(item->GetItemLevelIncludingQuality(level)))
+            return "group-band";
+    }
+    else if (level >= BotGearPolicy::HeirloomLevelCap &&
         (item->Quality != BotGearPolicy::TierOneQuality || item->ItemLevel < BotGearPolicy::TierOneItemLevelLow ||
             item->ItemLevel > BotGearPolicy::TierOneItemLevelHigh))
         return "tier-one-band";
@@ -203,6 +234,29 @@ bool AllowedAtLevel(uint8 level, ItemTemplate const* item)
 bool IsHeirloomOnlyLevel(uint8 level)
 {
     return level && level < BotGearPolicy::HeirloomLevelCap;
+}
+
+void SetItemLevelBand(Player* bot, uint32 low, uint32 high)
+{
+    if (!bot)
+        return;
+    uint32 const ceiling = BotGearPolicy::GroupGearMaxItemLevel;
+    uint32 const lower = std::min<uint32>(low ? low : 1u, ceiling);
+    uint32 const upper = std::max<uint32>(lower, std::min<uint32>(high ? high : ceiling, ceiling));
+    groupBands[bot->GetGUID().GetCounter()] = BotGearPolicy::ItemLevelBand{ lower, upper };
+    LOG_DEBUG("module.coa-playerbots.gear", "'{}' group gear band set to adjusted item level {}-{}.",
+        bot->GetName(), lower, upper);
+}
+
+void ClearItemLevelBand(Player* bot)
+{
+    if (bot)
+        groupBands.erase(bot->GetGUID().GetCounter());
+}
+
+bool HasItemLevelBand(Player* bot)
+{
+    return GroupBand(bot) != nullptr;
 }
 
 // Heirloom gate: the quality bit is the authority (name matching is never used anywhere in the gear
@@ -260,15 +314,85 @@ bool ArmorProficiencyAllowed(Player* bot, ItemTemplate const* item)
     return skill == 0 || AscensionClassServiceBridge::IsProficiencySkillAllowed(bot, uint16(skill));
 }
 
-bool Allowed(Player* bot, ItemTemplate const* item)
+namespace
 {
-    if (!bot)
+std::vector<uint32> heirloomEntries;
+bool heirloomEntriesLoaded = false;
+
+void LoadHeirloomEntries()
+{
+    if (heirloomEntriesLoaded)
+        return;
+    heirloomEntriesLoaded = true;
+    if (QueryResult result = WorldDatabase.Query("SELECT entry FROM item_template WHERE Quality = 7"))
+        do { heirloomEntries.push_back(result->Fetch()[0].Get<uint32>()); } while (result->NextRow());
+    LOG_INFO("module.coa-playerbots", "Bot gear: {} heirloom templates available for the levelling fallback.",
+        heirloomEntries.size());
+}
+
+// Heirlooms this bot can actually wear, cached per bot and level: what matters is which inventory
+// types the picker has a piece for, so a slot no heirloom covers can fall back to normal gear.
+struct BotHeirloomSupply
+{
+    uint8 level = 0;
+    std::vector<std::pair<uint32, uint32>> items; // (inventory type, entry)
+};
+std::unordered_map<uint64, BotHeirloomSupply> heirloomSupply;
+
+BotHeirloomSupply const& SupplyFor(Player* bot)
+{
+    BotHeirloomSupply& supply = heirloomSupply[bot->GetGUID().GetCounter()];
+    if (supply.level == bot->GetLevel())
+        return supply;
+    LoadHeirloomEntries();
+    supply.items.clear();
+    supply.level = bot->GetLevel();
+    for (uint32 entry : heirloomEntries)
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry))
+            if (proto->InventoryType && AllowedHeirloom(bot, proto))
+                supply.items.emplace_back(uint32(proto->InventoryType), entry);
+    return supply;
+}
+
+uint32 SlotInventoryType(uint32 inventoryType)
+{
+    // Robes occupy the chest slot (INVTYPE_ROBE is a chest piece cut from cloth).
+    return inventoryType == INVTYPE_ROBE ? uint32(INVTYPE_CHEST) : inventoryType;
+}
+
+// Does the heirloom supply still leave this inventory type for normal gear? Each heirloom is
+// unique-equipped, so the supply covers one slot per distinct item: the second ring or trinket slot
+// of a bot with a single heirloom ring is a normal-gear slot on purpose (the picker splits the pair
+// and would otherwise leave it empty).
+bool HeirloomCoversInventoryType(Player* bot, uint32 inventoryType)
+{
+    uint32 const wanted = SlotInventoryType(inventoryType);
+    std::vector<uint32> available;
+    for (auto const& [type, entry] : SupplyFor(bot).items)
+        if (SlotInventoryType(type) == wanted && std::find(available.begin(), available.end(), entry) == available.end())
+            available.push_back(entry);
+    if (available.empty())
         return false;
-    // A levelling bot wears heirlooms only: normal gear is never acceptable there, which is also what
-    // makes the repair pass strip the greens it may already have on (see RepairGear's final loop).
-    if (IsHeirloomOnlyLevel(bot->GetLevel()))
-        return AllowedHeirloom(bot, item);
-    if (!AllowedAtLevel(bot->GetLevel(), item))
+    size_t worn = 0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* wornItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!wornItem || !BotGearPolicy::IsHeirloomQuality(wornItem->GetTemplate()->Quality) ||
+            SlotInventoryType(wornItem->GetTemplate()->InventoryType) != wanted)
+            continue;
+        if (std::find(available.begin(), available.end(), wornItem->GetEntry()) != available.end())
+            ++worn;
+    }
+    return worn < available.size();
+}
+
+// The normal-item gate: level/quality/item-level rules (with the group band at the cap), the armour
+// proficiency the class tier allows, and what the engine says the bot can actually equip.
+bool AllowedNormalPiece(Player* bot, ItemTemplate const* item, BotGearPolicy::ItemLevelBand const* band)
+{
+    if (!item)
+        return false;
+    if (RejectDetail(bot->GetLevel(), item, band))
         return false;
     if (!ArmorProficiencyAllowed(bot, item))
         return false;
@@ -276,6 +400,28 @@ bool Allowed(Player* bot, ItemTemplate const* item)
         return false;
     bool pvp = bot->InBattleground() || bot->InArena() || bot->GetPlayerSetting("coa.bot.gear", 0).value == 1;
     return !ItemPower(item, !pvp) || ItemPower(item, pvp);
+}
+} // namespace
+
+bool Allowed(Player* bot, ItemTemplate const* item)
+{
+    if (!bot)
+        return false;
+    if (IsHeirloomOnlyLevel(bot->GetLevel()))
+    {
+        // Heirlooms are the first choice below the cap, not the only legal one. A slot no heirloom
+        // covers -- a kit whose weapon subclass has none, a class with no ranged heirloom, the second
+        // ring or trinket slot behind a single one -- used to stay empty for the whole levelling road
+        // because this gate refused every green outright. A level-appropriate normal piece is legal
+        // exactly there (HeirloomCoversInventoryType tells the two cases apart), and a levelling bot
+        // never trades an heirloom it already wears for one: the fallback pass only fills empty slots.
+        if (AllowedHeirloom(bot, item))
+            return true;
+        return !HeirloomCoversInventoryType(bot, item->InventoryType) && AllowedNormalPiece(bot, item, nullptr);
+    }
+    // A grouped companion keeps the band its group pass chose; the fixed tier-one band applies only
+    // while no group has dressed this bot yet.
+    return AllowedNormalPiece(bot, item, GroupBand(bot));
 }
 
 float PowerScore(Player* bot, ItemTemplate const* item)

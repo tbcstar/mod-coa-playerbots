@@ -1995,8 +1995,14 @@ std::vector<uint32> GearPool(Player* bot, uint32 itemClass, uint32 subclass, uin
 // class/spec genuinely can't use must never cost it whatever it already had equipped).
 bool repairingGear = false;
 
-// Below the heirloom cap "acceptable" means "heirloom": a levelling bot never keeps a green, so the
-// same predicate has to drive the existing-piece check and the candidate filter (see TryEquipBestOf).
+// Set for the duration of a pass that may only close empty slots (GearUpFreshBotForLevel's levelling
+// branch): TryEquipBestOf reads it, so every call site of the slot plan honours "keep what is already
+// worn" without threading the flag through all of them.
+bool fillingEmptySlots = false;
+
+// Below the heirloom cap an acceptable piece is an heirloom wherever one exists for the slot, and a
+// level-appropriate normal piece only where none does (BotGear::Allowed decides which of the two a
+// slot is in), so the existing-piece check and the candidate filter always agree.
 bool AcceptablePiece(Player* bot, ItemTemplate const* item, bool heirloomOnly)
 {
     return heirloomOnly ? BotGear::AllowedHeirloom(bot, item) : BotGear::Allowed(bot, item);
@@ -2005,6 +2011,8 @@ bool AcceptablePiece(Player* bot, ItemTemplate const* item, bool heirloomOnly)
 bool TryEquipBestOf(Player* bot, uint8 slot, std::vector<uint32> const& candidates, uint8 level, bool heirloomOnly = false)
 {
     CoaBotPerf::Scope scope(CoaBotPerf::Metric::GearEquip);
+    if (fillingEmptySlots && bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+        return false;
     if (repairingGear)
         if (Item* existing = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
             if (AcceptablePiece(bot, existing->GetTemplate(), heirloomOnly) || BotAI::IsProfessionTool(existing->GetTemplate()))
@@ -2323,22 +2331,15 @@ void GearUpWithHeirlooms(Player* bot, uint8 level)
         NoteHeirloomKitGap(bot);
 }
 
-// Level-bracketed gear-up for a freshly created/leveled bot -- same 15-slot coverage and
-// "try every armor type, first that's actually equippable wins" shape as BotMgr::GearUpBot (see
-// its header comment: getClass() returns this realm's own custom ClassId, not a stock 1-11
-// value, so armor proficiency can't be inferred from class and has to be discovered by asking
-// the real engine). Each slot rolls its own quality cap and draws from the last few levels'
-// items (see GearPool), so bots look levelled rather than uniformly best-in-slot.
-void GearUpFreshBotForLevel(Player* bot, uint8 level)
+// The normal-gear slot plan: same 15-slot coverage and "try every armor type, first that's actually
+// equippable wins" shape as BotMgr::GearUpBot (see its header comment: getClass() returns this
+// realm's own custom ClassId, not a stock 1-11 value, so armor proficiency can't be inferred from
+// class and has to be discovered by asking the real engine). Each slot rolls its own quality cap and
+// draws from the last few levels' items (see GearPool), so bots look levelled rather than uniformly
+// best-in-slot. Used at and above the heirloom cap, and below it only to close slots no heirloom
+// covers (see the fillingEmptySlots flag).
+void GearUpNormalSlots(Player* bot, uint8 level)
 {
-    // Bots below the heirloom cap wear heirlooms only: no normal item ever rolls for them, so a
-    // levelling bot looks like an heirloom twink instead of a green-dressed one. BotGear::Allowed
-    // enforces the same rule, which is what strips greens off a bot that already had them.
-    if (BotGear::IsHeirloomOnlyLevel(level))
-    {
-        GearUpWithHeirlooms(bot, level);
-        return;
-    }
     static uint8 const armorSlots[8] = {
         EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_SHOULDERS, EQUIPMENT_SLOT_CHEST, EQUIPMENT_SLOT_WAIST,
         EQUIPMENT_SLOT_LEGS, EQUIPMENT_SLOT_FEET, EQUIPMENT_SLOT_WRISTS, EQUIPMENT_SLOT_HANDS,
@@ -2449,6 +2450,23 @@ void GearUpFreshBotForLevel(Player* bot, uint8 level)
         for (uint32 item : GearPool(bot, 2, subclass, invType, level, rangedCap))
             ranged.push_back(item);
     TryEquipBestOf(bot, EQUIPMENT_SLOT_RANGED, ranged, level);
+}
+
+// Level-bracketed gear-up for a freshly created/levelled bot. Below the heirloom cap the heirloom
+// plan runs first and normal gear only closes what it left empty: an heirloom twink where heirlooms
+// exist, level-appropriate greens and blues where they do not. That fallback is what stops a slot
+// from staying bare for a bot's whole levelling road just because no heirloom covers it.
+void GearUpFreshBotForLevel(Player* bot, uint8 level)
+{
+    if (BotGear::IsHeirloomOnlyLevel(level))
+    {
+        GearUpWithHeirlooms(bot, level);
+        fillingEmptySlots = true;
+        GearUpNormalSlots(bot, level);
+        fillingEmptySlots = false;
+        return;
+    }
+    GearUpNormalSlots(bot, level);
 }
 
 // Profession skills shaped by the bot's personality. CoA lets a character hold every profession,
@@ -2649,13 +2667,96 @@ void GrantAllProfessions(Player* bot, uint8 level)
         bot->learnSpell(7620);
 }
 
-// A level 60 bot that joins a group wears the same tier as the players it joins: the target is the
-// group's real-player average item level plus ten. Selection is GearUpFreshBotForLevel under an
-// item-level cap -- same pools, same scoring, nothing written twice -- and a bot that already sits
-// above the target gets one forced pass so it lands on the group instead of staying over it.
-// Runs plain gear-ups under an item-level cap until the average lands within one point of the
-// target. Returns true when at least one pass ran, so the caller only writes the character when
-// the gear was actually revisited.
+// The equipment slots Player::GetAverageItemLevel() averages -- TABARD, RANGED, OFF HAND and BODY are
+// not part of the sum. Tells a group pass that closed every slot from one that only moved the average.
+uint32 EmptyAveragedSlotCount(Player* bot)
+{
+    uint32 empty = 0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_RANGED || slot == EQUIPMENT_SLOT_OFFHAND ||
+            slot == EQUIPMENT_SLOT_BODY)
+            continue;
+        if (!bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            ++empty;
+    }
+    return empty;
+}
+
+// Level-cap group dressing: a companion that joins a party or raid wears the leader's tier for as
+// long as that group has it, with the target at the leader's average item level +10..15
+// (BotGearPolicy). Only the join event and a leader change run this -- leaving a group deliberately
+// changes nothing, and the next group re-dresses the bot against its own leader. Returns true when
+// the character was written.
+bool GearUpSixtyBotForGroup(Player* bot, float leaderAverageItemLevel)
+{
+    if (!bot || !bot->IsInWorld() || !bot->GetGroup() || !BotGear::Ready() || BotGear::TrainingLocked(bot) ||
+        bot->GetLevel() < BotGearPolicy::HeirloomLevelCap)
+        return false;
+
+    // A pass that already landed inside the target window with every averaged slot closed is kept, so
+    // a re-invite, a reload or a swap of some other member cannot re-roll a correct outfit.
+    if (BotGear::HasItemLevelBand(bot) &&
+        BotGearPolicy::WithinGroupGearTarget(bot->GetAverageItemLevel(), leaderAverageItemLevel) &&
+        !EmptyAveragedSlotCount(bot) && !BotAI::KitGearMismatch(bot))
+        return false;
+
+    float const before = bot->GetAverageItemLevel();
+    float const centre = BotGearPolicy::GroupGearBandCentre(leaderAverageItemLevel);
+    BotGearPolicy::ItemLevelBand band = BotGearPolicy::GroupGearBand(centre);
+
+    // The window has two halves. Pieces already inside the band are kept as they are; a piece left
+    // outside it by a stronger group is dropped, because the fill pass only fills empty slots and
+    // would otherwise leave an over-geared companion above this group's tier instead of in it.
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item)
+            continue;
+        if (band.Contains(item->GetTemplate()->GetItemLevelIncludingQuality(bot->GetLevel())))
+            BotGear::PreserveSlot(bot, slot);
+        else
+            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+    }
+
+    // Same armour-proficiency repair as the tier-one pass: a band above the baseline asks for armour
+    // classes these bots were never granted.
+    for (uint16 skill : { uint16(SKILL_PLATE_MAIL), uint16(SKILL_MAIL), uint16(SKILL_LEATHER), uint16(SKILL_CLOTH) })
+        if (!bot->HasSkill(skill))
+            bot->SetSkill(skill, 0, bot->GetMaxSkillValueForLevel(), bot->GetMaxSkillValueForLevel());
+
+    for (uint8 attempt = 0; attempt < 3; ++attempt)
+    {
+        BotGear::SetItemLevelBand(bot, band.low, band.high);
+        GearUpFreshBotForLevel(bot, bot->GetLevel());
+        float const current = bot->GetAverageItemLevel();
+        if (BotGearPolicy::WithinGroupGearTarget(current, leaderAverageItemLevel) && !EmptyAveragedSlotCount(bot))
+            break;
+        // Re-centre on the gap the pass left (nothing sits exactly inside the band, or a slot drew
+        // from below it); TryEquipBestOf only swaps for a higher score, so this converges upward.
+        BotGearPolicy::ItemLevelBand const next = BotGearPolicy::GroupGearBand(centre + (centre - current));
+        if (next.low == band.low && next.high == band.high)
+            break;
+        band = next;
+    }
+
+    float const after = bot->GetAverageItemLevel();
+    LOG_INFO("module.coa-playerbots.gear",
+        "Gear: '{}' (level {}) dressed for its group: leader average item level {:.1f}, target {:.1f}, average {:.1f} -> {:.1f}, band {}-{}, averaged slots empty {}.",
+        bot->GetName(), uint32(bot->GetLevel()), leaderAverageItemLevel, centre, before, after, uint32(band.low),
+        uint32(band.high), EmptyAveragedSlotCount(bot));
+    if (!BotGearPolicy::WithinGroupGearTarget(after, leaderAverageItemLevel))
+        LOG_WARN("module.coa-playerbots.gear",
+            "Gear: '{}' landed outside the group target {:.1f}-{:.1f}; the closest band this realm's item pool has is {}-{}.",
+            bot->GetName(), leaderAverageItemLevel + float(BotGearPolicy::GroupGearDeltaLow),
+            leaderAverageItemLevel + float(BotGearPolicy::GroupGearDeltaHigh), uint32(band.low), uint32(band.high));
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    bot->SaveToDB(trans, false, false);
+    CharacterDatabase.CommitTransaction(trans);
+    return true;
+}
+
 // A level 60 bot wears tier-one epics: quality EPIC inside the item level band BotGearPolicy sets.
 // The normal gear-up already enforces that band through BotGear::Allowed, so this only decides
 // whether a pass is needed at all -- that is what keeps a second call from writing the character.
@@ -2663,6 +2764,11 @@ bool GearUpSixtyBotForTierOne(Player* bot)
 {
     if (!bot || !bot->IsInWorld() || !BotGear::Ready() || BotGear::TrainingLocked(bot) ||
         bot->GetLevel() < BotGearPolicy::HeirloomLevelCap)
+        return false;
+
+    // A grouped bot wears the band its group pass chose until the next group replaces it: the fixed
+    // tier-one band would otherwise strip that outfit on the next repair pass.
+    if (BotGear::HasItemLevelBand(bot))
         return false;
 
     bool needsPass = BotAI::KitGearMismatch(bot);
