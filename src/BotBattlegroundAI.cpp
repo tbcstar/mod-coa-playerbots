@@ -56,6 +56,8 @@ struct BotBGState
     uint32 snapshotMs = 0;
     uint32 goalLogMs = 30000;       // logs the first objective attempt immediately, then at most one line per 30 s
     int32 routeIndex = -1;          // waypoint of a long march (Alterac Valley road)
+    int8 rushLoggedNode = -1;       // last node whose final-approach exemption was logged once
+    uint8 diagCount = 0;            // TEMP: how many diagnostic lines this bot already printed
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -106,6 +108,49 @@ bool NodeHasDefender(Battleground* bg, TeamId team, uint8 node, Player* self)
         return false;
     Player* holder = ObjectAccessor::FindPlayer(it->second);
     return holder && holder->IsAlive() && holder->GetBattleground() == bg;
+}
+
+// One implementation of "which base is this bot's job", called by Update() before the gates and by HandleArathiBasin() after them.
+// Two copies of this scoring is how the guard and the handler it guards drifted apart once already.
+bool SelectNode(Player* bot, BotBGState& state, BattlegroundAB* bg)
+{
+    TeamId const myTeam = bot->GetTeamId();
+    BotRole const role = BotAI::GetRole(bot->GetGUID());
+
+    // Score every base: distance, how many of the team are already sent there, and whether it is ours. Unowned and enemy bases are
+    // taken first, but a base the team owns that nobody holds goes to a tank or healer so a won base is not left empty.
+    int best = -1;
+    float bestScore = 1.0e9f;
+    for (uint8 candidate = 0; candidate < BG_AB_DYNAMIC_NODES_COUNT; ++candidate)
+    {
+        TeamId owner = bg->GetCapturePointInfo(candidate)._ownerTeamId;
+        float score = bot->GetDistance2d(BG_AB_NodePositions[candidate][0], BG_AB_NodePositions[candidate][1]);
+        score += 140.0f * NodeLoad(bg, myTeam, candidate, state);
+        if (owner == myTeam)
+        {
+            bool const held = NodeHasDefender(bg, myTeam, candidate, bot);
+            if (held)
+                score += 500.0f;
+            else if (role == BotRole::Tank || role == BotRole::Healer)
+                score -= 90.0f; // wants a defender
+            else
+                score += 300.0f;
+        }
+        else if (owner != TEAM_NEUTRAL)
+        {
+            score -= 40.0f;
+        }
+        if (score < bestScore)
+        {
+            bestScore = score;
+            best = candidate;
+        }
+    }
+    if (best < 0)
+        return false;
+    state.targetObjectiveNode = uint32(best);
+    AssignNode(bot, state, bg, uint8(best));
+    return true;
 }
 
 // CoaBots.BattlegroundAI.Log = 1 prints one line whenever a bot changes what it is doing (fight / objective / defender), for
@@ -165,14 +210,18 @@ bool BgObjectivePriorityEnabled()
 // One structured line per bot per 30 s at each step of an objective: which battleground, which node, what step of the action it got to,
 // whether that worked and how far away it stands. This is what answers "did it not get there, did it never start, or did it get there and
 // fail to click" without a debugger.
-void BgGoalLog(Player* bot, BotBGState& state, uint32 diff, char const* bgName, int node, char const* step, bool ok, float yd)
+void BgGoalLog(Player* bot, BotBGState& state, uint32 diff, char const* bgName, int node, char const* step, bool ok, float yd,
+    bool force = false)
 {
     if (!BgLogEnabled())
         return;
-    state.goalLogMs += diff;
-    if (state.goalLogMs < 30000)
-        return;
-    state.goalLogMs = 0;
+    if (!force)
+    {
+        state.goalLogMs += diff;
+        if (state.goalLogMs < 30000)
+            return;
+        state.goalLogMs = 0;
+    }
     LOG_INFO("module.coa-playerbots.bg", "BG goal bot {} bg {} node {} step {} ok {} dist {:.1f} team {} mounted {} moving {} spell {}",
         bot->GetName(), bgName, node, step, ok ? 1 : 0, yd, uint32(bot->GetTeamId()), bot->IsMounted() ? 1 : 0,
         bot->isMoving() ? 1 : 0, bot->IsNonMeleeSpellCast(false) ? 1 : 0);
@@ -189,7 +238,7 @@ void BgGoalBlocked(Player* bot, BotBGState& state, uint32 diff, Battleground* bg
     // keep the step field greppable: "blocked-by=victim" / "blocked-by=combat"
     char step[64] = {};
     std::snprintf(step, sizeof(step), "blocked-by=%s", blockedBy);
-    char const* bgName = bg->GetBgTypeID(true) == BATTLEGROUND_AB ? "AB" : "BG";
+    char const* bgName = bg->GetCreditTypeID() == BATTLEGROUND_AB ? "AB" : "BG";
     state.goalLogMs += diff;
     if (state.goalLogMs < 30000)
         return;
@@ -476,7 +525,7 @@ Unit* BotBattlegroundAI::FindHostilePvPTarget(Player* bot, float maxRange)
 
     // No player in reach: in the objective battlegrounds (Alterac Valley guards and bosses, Isle of Conquest and Strand of the Ancients
     // defenders) the opposition is creatures. Arenas and the flag/base maps have none worth the detour.
-    BattlegroundTypeId const type = bg->GetBgTypeID(true);
+    BattlegroundTypeId const type = bg->GetCreditTypeID();
     if (!bg->isArena() && type != BATTLEGROUND_WS && type != BATTLEGROUND_AB && type != BATTLEGROUND_EY)
         if (Unit* creature = bot->SelectNearbyTarget(nullptr, std::min(maxRange, 30.0f)))
             if (!creature->IsPlayer() && creature->IsAlive() && bot->IsValidAttackTarget(creature))
@@ -601,6 +650,14 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
         }
     }
 
+
+    // The objective is assigned before the gates below, not inside the handler they guard. The victim gate and objectiveCritical read
+    // state.assignedNode, and that field used to be written only in HandleArathiBasin, which those gates kept from ever running: measured
+    // twice on 253, 21 bots, zero handler entries, 0-0 for the whole match. The scoring itself lives once, in SelectNode().
+    if (BgCaptureEnabled() && !state.defender && (state.assignedNode < 0 || state.assignedInstance != bg->GetInstanceID()))
+        if (BattlegroundAB* ab = bg->ToBattlegroundAB())
+            SelectNode(bot, state, ab);
+
     // A bot that stands on the base it is taking, or that already carries a flag, keeps driving the objective even while something is
     // shooting at it. That is the difference between a team that contests a base and a team that walks off it: one click starts the 60 s
     // capture timer, and from then on the bot's job is to hold the pole, not to win a duel next to it.
@@ -616,7 +673,7 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
             objectiveCritical = true;
             objectivePending = true;
         }
-        else if (bg->GetBgTypeID(true) == BATTLEGROUND_AB)
+        else if (bg->GetCreditTypeID() == BATTLEGROUND_AB)
         {
             BattlegroundAB* ab = static_cast<BattlegroundAB*>(bg);
             // A base worth taking is read from the battleground, not from state.assignedNode. That assignment is made inside
@@ -646,7 +703,7 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     // A Warsong Gulch or Eye of the Storm match always leaves a flag to reach: enemy flag on its base, own flag carried or dropped, or the
     // room to hold. Those bots walk the flag instead of the middle of the map. Alterac Valley keeps the old acquisition radius: its
     // objective is killing the other general, and the fight on the road to him is the objective.
-    if (!objectivePending && (bg->GetBgTypeID(true) == BATTLEGROUND_WS || bg->GetBgTypeID(true) == BATTLEGROUND_EY))
+    if (!objectivePending && (bg->GetCreditTypeID() == BATTLEGROUND_WS || bg->GetCreditTypeID() == BATTLEGROUND_EY))
         objectivePending = true;
 
     if (!BgObjectivePriorityEnabled())
@@ -656,12 +713,24 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     // already has and the attacker list that refreshes engageHoldMs every tick; a 20 yard enemy used to keep a bot 150 yards from its base.
     float const engageRadius = objectivePending ? 12.0f : 30.0f;
 
+    // Final approach: within 20 yards of the base this bot was assigned the objective outranks the fight outright. The 12 yard arm's length rule alone
+    // never lets anyone arrive: in a 21 bot brawl both teams stand on the same base, so every tick of every bot has an enemy inside
+    // 12 yards (measured on 253: bots on the Blacksmith, zero clicks, 0-0). Past 20 yards the rule above is unchanged.
+    bool const objectiveRush = objectivePending && state.assignedNode >= 0 && state.assignedNode < int8(BG_AB_DYNAMIC_NODES_COUNT) &&
+        NodeDistance(bot, state) <= 20.0f;
+    if (objectiveRush && state.rushLoggedNode != state.assignedNode)
+    {
+        // once per assigned node: proves the exemption fired because the bot was close to its base, not for some other reason
+        state.rushLoggedNode = state.assignedNode;
+        BgGoalLog(bot, state, diff, "AB", int(state.assignedNode), "objective-rush", true, NodeDistance(bot, state), true);
+    }
+
     // If bot already in combat defending itself, let combat continue
     if (bot->GetVictim() && bot->GetVictim()->IsAlive() && bot->IsValidAttackTarget(bot->GetVictim()))
     {
         if (bot->IsMounted())
             BotMovement::RequestDismount(bot, MoveOwner::Battleground, DismountReason::Combat);
-        if (!objectiveCritical && !(objectivePending && bot->GetDistance(bot->GetVictim()) > engageRadius))
+        if (!objectiveCritical && !objectiveRush && !(objectivePending && bot->GetDistance(bot->GetVictim()) > engageRadius))
         {
             if (objectivePending)
                 BgGoalBlocked(bot, state, diff, bg, "victim");
@@ -671,7 +740,7 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
 
     if (ShouldFight(bot, bg, state, diff, engageRadius))
     {
-        if (!objectiveCritical)
+        if (!objectiveCritical && !objectiveRush)
         {
             if (objectivePending)
                 BgGoalBlocked(bot, state, diff, bg, "combat");
@@ -687,7 +756,7 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     // Battleground Objectives have priority over proactive combat acquisition.
     // Flag carriers should not abandon the flag to fight a random enemy.
     // Objective handlers will defend against attackers while completing objectives.
-    BattlegroundTypeId bgType = bg->GetBgTypeID(true);
+    BattlegroundTypeId bgType = bg->GetCreditTypeID();
     if (bg->isArena())
     {
         HandleArena(bot, bg, diff);
@@ -1053,7 +1122,6 @@ void BotBattlegroundAI::HandleArathiBasin(Player* bot, BattlegroundAB* bg, uint3
         state.buffCooldownMs = 0;
 
     TeamId myTeam = bot->GetTeamId();
-    BotRole const role = BotAI::GetRole(bot->GetGUID());
 
     // A defender stays on the base it holds while the base is ours; the fight comes to it (ShouldFight takes over when it does)
     if (state.defender && state.assignedNode >= 0)
@@ -1087,42 +1155,11 @@ void BotBattlegroundAI::HandleArathiBasin(Player* bot, BattlegroundAB* bg, uint3
     if (state.objectiveSwitchCooldownMs == 0)
     {
         state.objectiveSwitchCooldownMs = 15000;
-
-        // Score every base: distance, how many of the team are already sent there, and whether it is ours. Unowned and enemy bases are
-        // taken first, but a base the team owns that nobody holds goes to a tank or healer so a won base is not left empty.
-        int best = -1;
-        float bestScore = 1.0e9f;
-        for (uint8 candidate = 0; candidate < BG_AB_DYNAMIC_NODES_COUNT; ++candidate)
+        // same scoring as the pre-gate assignment in Update(), single implementation
+        if (SelectNode(bot, state, bg))
         {
-            TeamId owner = bg->GetCapturePointInfo(candidate)._ownerTeamId;
-            float score = bot->GetDistance2d(BG_AB_NodePositions[candidate][0], BG_AB_NodePositions[candidate][1]);
-            score += 140.0f * NodeLoad(bg, myTeam, candidate, state);
-            if (owner == myTeam)
-            {
-                bool const held = NodeHasDefender(bg, myTeam, candidate, bot);
-                if (held)
-                    score += 500.0f;
-                else if (role == BotRole::Tank || role == BotRole::Healer)
-                    score -= 90.0f; // wants a defender
-                else
-                    score += 300.0f;
-            }
-            else if (owner != TEAM_NEUTRAL)
-            {
-                score -= 40.0f;
-            }
-            if (score < bestScore)
-            {
-                bestScore = score;
-                best = candidate;
-            }
-        }
-        if (best >= 0)
-        {
-            state.targetObjectiveNode = uint32(best);
-            AssignNode(bot, state, bg, uint8(best));
             static char const* const nodeNames[] = { "picks the Stables", "picks the Blacksmith", "picks the Farm", "picks the Lumber Mill", "picks the Gold Mine" };
-            BgLog(bot, state, nodeNames[best % 5]);
+            BgLog(bot, state, nodeNames[state.targetObjectiveNode % 5]);
         }
     }
 
