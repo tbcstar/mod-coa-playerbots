@@ -2694,28 +2694,36 @@ bool GearUpSixtyBotForGroup(Player* bot, float leaderAverageItemLevel)
         bot->GetLevel() < BotGearPolicy::HeirloomLevelCap)
         return false;
 
-    // A pass that already landed inside the target window with every averaged slot closed is kept, so
-    // a re-invite, a reload or a swap of some other member cannot re-roll a correct outfit.
-    if (BotGear::HasItemLevelBand(bot) &&
-        BotGearPolicy::WithinGroupGearTarget(bot->GetAverageItemLevel(), leaderAverageItemLevel) &&
-        !EmptyAveragedSlotCount(bot) && !BotAI::KitGearMismatch(bot))
+    // A pass that already dressed the bot with gear the gate accepts is kept, so a re-invite, a reload
+    // or a swap of some other member cannot re-roll a correct outfit. This also keeps an outfit that
+    // fell back to the fixed tier-one band when the group band has no candidate in the realm's pool:
+    // without it every group event would strip and re-fill the same fallback outfit.
+    bool outfitComplete = !EmptyAveragedSlotCount(bot) && !BotAI::KitGearMismatch(bot);
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END && outfitComplete; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (item && !BotAI::IsProfessionTool(item->GetTemplate()) && !BotGear::Allowed(bot, item->GetTemplate()))
+            outfitComplete = false;
+    }
+    if (BotGear::HasItemLevelBand(bot) && outfitComplete)
         return false;
 
     float const before = bot->GetAverageItemLevel();
     float const centre = BotGearPolicy::GroupGearBandCentre(leaderAverageItemLevel);
     BotGearPolicy::ItemLevelBand band = BotGearPolicy::GroupGearBand(centre);
+    BotGear::SetItemLevelBand(bot, band.low, band.high);
 
-    // The window has two halves. Pieces already inside the band are kept as they are; a piece left
-    // outside it by a stronger group is dropped, because the fill pass only fills empty slots and
-    // would otherwise leave an over-geared companion above this group's tier instead of in it.
+    // The window has two halves. Pieces the gate accepts against this band -- inside the band itself,
+    // or in the fixed tier-one floor under it -- are kept as they are; anything else is dropped, because
+    // the fill pass only swaps for a higher score and would otherwise leave an over-geared companion
+    // above this group's tier instead of in it. The test used to be inverted: in-band pieces were moved
+    // to the bags and out-of-band ones destroyed, so the pass stripped exactly the gear it wanted.
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item)
+        if (!item || BotAI::IsProfessionTool(item->GetTemplate()))
             continue;
-        if (band.Contains(item->GetTemplate()->GetItemLevelIncludingQuality(bot->GetLevel())))
-            BotGear::PreserveSlot(bot, slot);
-        else
+        if (!BotGear::Allowed(bot, item->GetTemplate()))
             bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
     }
 
@@ -2741,11 +2749,30 @@ bool GearUpSixtyBotForGroup(Player* bot, float leaderAverageItemLevel)
     }
 
     float const after = bot->GetAverageItemLevel();
+    uint32 bandPieces = 0;
+    uint32 tierOneFallbackPieces = 0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item || BotAI::IsProfessionTool(item->GetTemplate()))
+            continue;
+        ItemTemplate const* proto = item->GetTemplate();
+        if (band.Contains(proto->GetItemLevelIncludingQuality(bot->GetLevel())))
+            ++bandPieces;
+        else if (BotGearPolicy::IsTierOnePiece(proto->ItemLevel, proto->Quality))
+            ++tierOneFallbackPieces;
+    }
     LOG_INFO("module.coa-playerbots.gear",
-        "Gear: '{}' (level {}) dressed for its group: leader average item level {:.1f}, target {:.1f}, average {:.1f} -> {:.1f}, band {}-{}, averaged slots empty {}.",
+        "Gear: '{}' (level {}) dressed for its group: leader average item level {:.1f}, target {:.1f}, average {:.1f} -> {:.1f}, band {}-{}, band-matched pieces {}, tier-one fallback pieces {}, averaged slots empty {}.",
         bot->GetName(), uint32(bot->GetLevel()), leaderAverageItemLevel, centre, before, after, uint32(band.low),
-        uint32(band.high), EmptyAveragedSlotCount(bot));
-    if (!BotGearPolicy::WithinGroupGearTarget(after, leaderAverageItemLevel))
+        uint32(band.high), bandPieces, tierOneFallbackPieces, EmptyAveragedSlotCount(bot));
+    if (bandPieces == 0)
+        LOG_WARN("module.coa-playerbots.gear",
+            "Gear: '{}' group band {}-{} matched no worn piece; fell back to the fixed tier-one band: tier-one fallback pieces {}, averaged slots empty {}, average {:.1f}, target {:.1f}-{:.1f}.",
+            bot->GetName(), uint32(band.low), uint32(band.high), tierOneFallbackPieces, EmptyAveragedSlotCount(bot), after,
+            leaderAverageItemLevel + float(BotGearPolicy::GroupGearDeltaLow),
+            leaderAverageItemLevel + float(BotGearPolicy::GroupGearDeltaHigh));
+    else if (!BotGearPolicy::WithinGroupGearTarget(after, leaderAverageItemLevel))
         LOG_WARN("module.coa-playerbots.gear",
             "Gear: '{}' landed outside the group target {:.1f}-{:.1f}; the closest band this realm's item pool has is {}-{}.",
             bot->GetName(), leaderAverageItemLevel + float(BotGearPolicy::GroupGearDeltaLow),

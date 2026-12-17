@@ -181,9 +181,9 @@ char const* RejectDetail(uint8 level, ItemTemplate const* item, BotGearPolicy::I
     if (level >= BotGearPolicy::HeirloomLevelCap && band)
     {
         // A group band replaces the fixed item-level ceiling with the adjusted level it asks for: the
-        // realm's level-60 pool reaches raw item levels far above MaxItemLevel(60), and an epic scores
-        // raw minus 13, so the 92 ceiling would cap every band at an average of 79 (see
-        // BotGearPolicy::GroupGearMaxItemLevel). Usefulness and the level window still hold.
+        // realm's level-60 pool reaches raw item levels far above MaxItemLevel(60) and epics keep their
+        // raw item level (see BotGearPolicy::GroupGearMaxItemLevel). Usability and the level window
+        // still hold; only the item-level window moves.
         if (item->RequiredLevel > level || item->Quality > BotGearPolicy::MaxQuality(level))
             return "fits-level";
     }
@@ -202,14 +202,16 @@ char const* RejectDetail(uint8 level, ItemTemplate const* item, BotGearPolicy::I
         return "display";
     if (level >= BotGearPolicy::HeirloomLevelCap && band)
     {
-        // A group pass replaces the fixed tier-one band with the one it derived from the leader's item
-        // level; the level cap's quality ceiling has already been enforced by FitsLevel above.
-        if (!band->Contains(item->GetItemLevelIncludingQuality(level)))
+        // The group band is an upgrade target, never a floor. A band derived from the leader's average
+        // can sit above every candidate the realm's pool has for this bot; refusing the fixed tier-one
+        // epics in that case left it with no candidate at all and an empty outfit. The tier-one band is
+        // therefore always acceptable too (see BotGearPolicy::CapAccepts).
+        if (!BotGearPolicy::CapAccepts(
+                item->GetItemLevelIncludingQuality(level), item->ItemLevel, item->Quality, band))
             return "group-band";
     }
     else if (level >= BotGearPolicy::HeirloomLevelCap &&
-        (item->Quality != BotGearPolicy::TierOneQuality || item->ItemLevel < BotGearPolicy::TierOneItemLevelLow ||
-            item->ItemLevel > BotGearPolicy::TierOneItemLevelHigh))
+        !BotGearPolicy::IsTierOnePiece(item->ItemLevel, item->Quality))
         return "tier-one-band";
     // Same reasoning for the power ceiling: it keeps levelling gear from out-scaling the bot, while a
     // tier-one piece is defined by the band and may legitimately carry a full set of power spells.
@@ -419,8 +421,9 @@ bool Allowed(Player* bot, ItemTemplate const* item)
             return true;
         return !HeirloomCoversInventoryType(bot, item->InventoryType) && AllowedNormalPiece(bot, item, nullptr);
     }
-    // A grouped companion keeps the band its group pass chose; the fixed tier-one band applies only
-    // while no group has dressed this bot yet.
+    // A grouped companion keeps the band its group pass chose, and the fixed tier-one band stays a
+    // floor under it: the band outlives the pass that set it, so a band the pool cannot fill must not
+    // leave the bot with nothing to wear (BotGearPolicy::CapAccepts).
     return AllowedNormalPiece(bot, item, GroupBand(bot));
 }
 
