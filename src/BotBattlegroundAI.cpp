@@ -59,6 +59,7 @@ struct BotBGState
     uint32 flagTraceMs = 0;         // WSG: one distance trace per bot per 30 s while the enemy flag stands at its base
     int32 routeIndex = -1;          // waypoint of a long march (Alterac Valley road)
     int8 rushLoggedNode = -1;       // last node whose final-approach exemption was logged once
+    int16 lastLoggedDispatch = -1;  // handler the gates last let through, logged once per change
     uint32 goalWaitedMs = 0;        // WSG: one far-approach attribution line per bot per 30 s
     uint32 doorBlockedMs = 0;       // WSG: one blocked-door line per bot per 30 s, with the nudge already tried
     uint32 targetLegMs = 0;         // WSG: one target-leg line per bot per 30 s, so the door leg and the target leg are countable
@@ -935,6 +936,15 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     // Flag carriers should not abandon the flag to fight a random enemy.
     // Objective handlers will defend against attackers while completing objectives.
     BattlegroundTypeId bgType = bg->GetCreditTypeID();
+
+    // One line per bot per handler, once: a 2 bot match on 2026-12-17 logged snapshots and no gate line and no handler line at all, because
+    // every branch inside the Warsong handler is silent when the flags are neither on base, dropped nor carried. Naming the handler the
+    // gates let through turns that whole-chunk silence into a fact instead of a guess.
+    if (state.lastLoggedDispatch != int16(bgType))
+    {
+        state.lastLoggedDispatch = int16(bgType);
+        BgLog(bot, state, fmt::format("enters handler type={}", uint32(bgType)).c_str());
+    }
     if (bg->isArena())
     {
         HandleArena(bot, bg, diff);
