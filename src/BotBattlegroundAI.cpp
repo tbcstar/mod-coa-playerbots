@@ -66,6 +66,8 @@ struct BotBGState
     uint8 wsgLeg = 0;               // WSG: ramp -> floor -> target, kept per bot so the stage is logged and never re-entered backwards
     uint32 wsgInstance = 0;         // WSG: instance the lane belongs to; assignedInstance is the basin node's, not this lane's
     float doorNudge = 0.0f;         // lateral offset tried when the walk from the door to the flag keeps failing
+    std::string preGateReason;      // why the last Update() left before reaching an objective handler, so "no objective at all" is printable
+    uint32 preGateMs = 0;           // throttle for the pre-gate line: a reason change logs at once, a steady one once a minute
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -259,6 +261,27 @@ void BgGoalBlocked(Player* bot, BotBGState& state, uint32 diff, Battleground* bg
         bot->isMoving() ? 1 : 0);
 }
 
+// Why this Update() left before any objective handler ran. Every gate above the handlers (no battleground, not in progress, an existing victim,
+// a fight worth taking, an unsupported battleground type) used to return without a line, so a match in which the handlers never ran at all was
+// indistinguishable from a match in which they ran and failed: a measured 185 s window with 22 bots in the instance produced zero objective
+// lines and this line was the missing half. One line per reason change, then once a minute while the reason holds.
+void BgPreGate(Player* bot, BotBGState& state, uint32 diff, char const* why, Battleground* bg)
+{
+    if (!BgLogEnabled())
+        return;
+
+    state.preGateMs += diff;
+    if (state.preGateReason == why && state.preGateMs < 60000)
+        return;
+    state.preGateReason = why;
+    state.preGateMs = 0;
+    LOG_INFO("module.coa-playerbots.bg",
+        "BG goal bot {} bg {} node {} inst={} step pre-gate why={} victim {} moving {} mounted {} dist {:.1f}",
+        bot->GetName(), bg ? (bg->GetCreditTypeID() == BATTLEGROUND_AB ? "AB" : "BG") : "-", int(state.assignedNode),
+        bg ? bg->GetInstanceID() : 0, why, bot->GetVictim() ? bot->GetVictim()->GetName() : "-", bot->isMoving() ? 1 : 0,
+        bot->IsMounted() ? 1 : 0, NodeDistance(bot, state));
+}
+
 uint32 GetRacialGroundMount(Player* bot)
 {
     switch (bot->getRace())
@@ -430,11 +453,19 @@ static void ReportAreaTrigger(Player* bot, uint32 triggerId)
 
 // Long hauls (a battleground is several hundred yards across): goal-directed travel with progress tracking and recovery, so a bot that
 // gets wedged on a ramp reports Stuck and the caller can pick another objective instead of pushing at the same wall forever.
-static NavStatus Travel(Player* bot, uint64 goalId, float x, float y, float z, float acceptRadius)
+static NavStatus Travel(Player* bot, uint64 goalId, float x, float y, float z, float acceptRadius, bool preferWaypoint = false)
 {
     if (!bot || bot->IsNonMeleeSpellCast(false) || BotMovement::GetMountState(bot) == MountState::MountCasting)
         return NavStatus::Blocked;
-    return BotMovement::Navigate(bot, MoveOwner::Battleground, goalId, x, y, z, acceptRadius, nullptr, true);
+    return BotMovement::Navigate(bot, MoveOwner::Battleground, goalId, x, y, z, acceptRadius, nullptr, true, preferWaypoint);
+}
+
+// CoaBots.BattlegroundAI.FlagWaypoint = 0 walks the flag room with the plain straight-line leg again. The corridor waypoint is the default
+// because the straight leg into the room was refused by the engine path generator while a corridor point to the same room was reachable
+// (probed on 253: floor to flag, 9 polygons, reachesGoal 1), so the refusal was the leg's shape, not the geometry.
+static bool BgFlagWaypointEnabled()
+{
+    return sConfigMgr->GetOption<bool>("CoaBots.BattlegroundAI.FlagWaypoint", true);
 }
 
 // Warsong Gulch flag-room entrance waypoints, Alliance side first and Horde side second. The map 1682 mesh shows the entrance is not at
@@ -510,7 +541,7 @@ static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground
     }
 
     NavStatus const status = Travel(bot, goalId, stage.GetPositionX() + state.doorNudge, stage.GetPositionY(), stage.GetPositionZ(),
-        stageRadius);
+        stageRadius, BgFlagWaypointEnabled());
     if (status != NavStatus::Blocked)
     {
         if (BgLogEnabled() && (!state.targetLegMs || getMSTimeDiff(state.targetLegMs, now) > 30000))
@@ -530,9 +561,10 @@ static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground
             float const nudgeFrom = state.doorNudge;
             state.doorNudge = state.doorNudge >= 4.0f ? -4.0f : 4.0f;
             LOG_INFO("module.coa-playerbots.bg",
-                "BG goal bot {} bg {} node {} step leg-stalled leg={} stage-dist {:.1f} dist-to-flag xy {:.1f} dz {:.1f} goal {} nudge-from {:.1f} nudge-to {:.1f} travel {} moving {} mounted {} victim {}",
+                "BG goal bot {} bg {} node {} step leg-stalled leg={} stage-dist {:.1f} dist-to-flag xy {:.1f} dz {:.1f} goal {} nudge-from {:.1f} nudge-to {:.1f} travel {} fail {} strikes {} moving {} mounted {} victim {}",
                 bot->GetName(), bg ? bg->GetName() : "", goalId, legName, stageDist, targetDist, bot->GetPositionZ() - z, goalId, nudgeFrom,
-                state.doorNudge, NavStatusName(status), bot->isMoving() ? 1 : 0, bot->IsMounted() ? 1 : 0,
+                state.doorNudge, NavStatusName(status), NavFailureKindName(BotMovement::LastFailureKind(bot)), uint32(BotMovement::NoPathStrikes(bot)),
+                bot->isMoving() ? 1 : 0, bot->IsMounted() ? 1 : 0,
                 bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
         }
 
@@ -543,9 +575,10 @@ static NavStatus TravelIntoFlagRoom(Player* bot, BotBGState& state, Battleground
     {
         state.doorBlockedMs = now;
         LOG_INFO("module.coa-playerbots.bg",
-            "BG goal bot {} bg {} node {} step leg-blocked leg={} why=blocked-by-no-path stage ({:.1f} {:.1f} {:.1f}) stage-dist {:.1f} dist-to-flag xy {:.1f} nudge {:.1f} travel {} moving {} mounted {} victim {}",
+            "BG goal bot {} bg {} node {} step leg-blocked leg={} why=blocked-by-no-path stage ({:.1f} {:.1f} {:.1f}) stage-dist {:.1f} dist-to-flag xy {:.1f} nudge {:.1f} travel {} fail {} strikes {} moving {} mounted {} victim {}",
             bot->GetName(), bg ? bg->GetName() : "", goalId, legName, stage.GetPositionX(), stage.GetPositionY(), stage.GetPositionZ(),
-            stageDist, targetDist, state.doorNudge, NavStatusName(status), bot->isMoving() ? 1 : 0, bot->IsMounted() ? 1 : 0,
+            stageDist, targetDist, state.doorNudge, NavStatusName(status), NavFailureKindName(BotMovement::LastFailureKind(bot)),
+            uint32(BotMovement::NoPathStrikes(bot)), bot->isMoving() ? 1 : 0, bot->IsMounted() ? 1 : 0,
             bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
         state.doorNudge = state.doorNudge == 0.0f ? 4.0f : 0.0f;
     }
@@ -728,11 +761,14 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     if (!bot || !bot->IsInWorld() || !bot->IsAlive())
         return false;
 
+    BotBGState& state = s_bgStates[bot->GetGUID()];
     Battleground* bg = bot->GetBattleground();
     if (!bg)
+    {
+        BgPreGate(bot, state, diff, "not-in-bg", nullptr);
         return false;
+    }
 
-    BotBGState& state = s_bgStates[bot->GetGUID()];
     BattlegroundStatus status = bg->GetStatus();
 
     if (status == STATUS_WAIT_JOIN)
@@ -758,7 +794,10 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     }
 
     if (status != STATUS_IN_PROGRESS)
+    {
+        BgPreGate(bot, state, diff, "not-in-progress", bg);
         return false;
+    }
 
     if (BgLogEnabled())
     {
@@ -869,6 +908,8 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
         {
             if (objectivePending)
                 BgGoalBlocked(bot, state, diff, bg, "victim");
+            else
+                BgPreGate(bot, state, diff, "victim", bg);
             return false;
         }
     }
@@ -879,6 +920,8 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
         {
             if (objectivePending)
                 BgGoalBlocked(bot, state, diff, bg, "combat");
+            else
+                BgPreGate(bot, state, diff, "combat", bg);
             BgLog(bot, state, "fights");
             if (bot->IsMounted())
                 BotMovement::RequestDismount(bot, MoveOwner::Battleground, DismountReason::Combat);
@@ -915,6 +958,8 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
             HandleAlteracValley(bot, bg, diff);
             break;
         default:
+            // No objective handler knows this battleground type: say so instead of letting the generic handler look like a working objective.
+            BgPreGate(bot, state, diff, "unsupported-type", bg);
             HandleGenericBattleground(bot, bg, diff);
             break;
     }

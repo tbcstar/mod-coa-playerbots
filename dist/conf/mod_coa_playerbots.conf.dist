@@ -81,7 +81,16 @@ CoaBots.BattlegroundAI.OpeningSpell = 0
 # Objective log: one line the first time a bot attempts an objective, then at most one line per 30 seconds,
 # naming the battleground, the node, the step it reached, whether that worked and the distance in yards.
 # Answers "did it never start, did it not get there, or did it get there and fail to click". Default 0.
+# The same log carries a "step pre-gate" line saying which gate kept the bot out of the objective handlers
+# (not-in-bg / not-in-progress / victim / combat / unsupported-type), so a match with no objective line at all
+# is explainable. Default 0.
 CoaBots.BattlegroundAI.Log = 0
+
+# The leg that walks into the flag room (Warsong Gulch, Eye of the Storm): 1 (default) asks the navmesh for a
+# corridor waypoint first, 0 keeps the old straight-line landing point. The straight leg was refused by the engine
+# path generator (NoPath) while a corridor waypoint into the same room was reachable (253: floor to flag, 9 polygons,
+# reachesGoal 1), so a refusal was about the leg's shape, not the geometry. Default 1.
+CoaBots.BattlegroundAI.FlagWaypoint = 1
 
 # When enabled, a solo player queuing for a dungeon (not raid) via the Dungeon Finder is
 # automatically joined by bots for whichever of Tank/Healer/3x Damage their own role selection

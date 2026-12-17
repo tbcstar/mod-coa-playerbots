@@ -636,6 +636,10 @@ struct MovementRequest
     uint8 consecutiveNoPath = 0;
     NavFailureKind lastFailureKind = NavFailureKind::None;
     NavHoldReason holdReason = NavHoldReason::None;
+    // Ask for a navmesh corridor waypoint even on a short leg. A straight 2D point through a doorway was refused by the engine path
+    // generator (NoPath, answered as Moving for four seconds) while a corridor point to the same room was reachable, which is the shape of
+    // the Warsong Gulch flag-room stall.
+    bool preferWaypoint = false;
 };
 
 struct BotLocomotionRecord

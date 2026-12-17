@@ -495,7 +495,9 @@ namespace
         else
         {
             float dist = Dist2d(bx, by, req.x, req.y);
-            if (dist > LEG_YARDS)
+            // A corridor waypoint on a short leg only when the caller asked for one (battleground flag rooms): it costs an extra path query per
+            // leg and changes the walked line, so it stays opt-in instead of becoming the general short-leg rule.
+            if (dist > LEG_YARDS || req.preferWaypoint)
             {
                 // Prefer navmesh corridor waypoint first for long legs (>120 yd) instead of
                 // guessing a straight-line 2D point that may land inside a wall, cliff, or wrong floor.
@@ -650,6 +652,28 @@ namespace BotMovement
         LocomotionShard& shard = LocomotionStateStore::GetShard(bot->GetGUID());
         std::lock_guard<std::mutex> lock(shard.mutex);
         return LocomotionStateStore::CanClaimLocked(shard, bot->GetGUID(), owner, isControlled);
+    }
+
+    NavFailureKind LastFailureKind(Player* bot)
+    {
+        if (!bot)
+            return NavFailureKind::None;
+
+        LocomotionShard& shard = LocomotionStateStore::GetShard(bot->GetGUID());
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        auto it = shard.requests.find(bot->GetGUID());
+        return it == shard.requests.end() ? NavFailureKind::None : it->second.lastFailureKind;
+    }
+
+    uint8 NoPathStrikes(Player* bot)
+    {
+        if (!bot)
+            return 0;
+
+        LocomotionShard& shard = LocomotionStateStore::GetShard(bot->GetGUID());
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        auto it = shard.requests.find(bot->GetGUID());
+        return it == shard.requests.end() ? 0 : it->second.consecutiveNoPath;
     }
 
     std::optional<MovementRequest> GetRequestSnapshot(ObjectGuid botGuid)
@@ -1005,6 +1029,11 @@ namespace BotMovement
 
     NavStatus Navigate(Player* bot, MoveOwner owner, uint64 goalId, float x, float y, float z, float acceptRadius, LocomotionToken* outToken, bool allowMount)
     {
+        return Navigate(bot, owner, goalId, x, y, z, acceptRadius, outToken, allowMount, false);
+    }
+
+    NavStatus Navigate(Player* bot, MoveOwner owner, uint64 goalId, float x, float y, float z, float acceptRadius, LocomotionToken* outToken, bool allowMount, bool preferWaypoint)
+    {
         if (!bot || !bot->IsInWorld())
             return NavStatus::Blocked;
 
@@ -1154,6 +1183,7 @@ namespace BotMovement
                 req.consecutiveNoPath = 0;
                 req.lastFailureKind = NavFailureKind::None;
                 req.holdReason = NavHoldReason::None;
+                req.preferWaypoint = preferWaypoint;
 
                 reqCopy = req;
             }
@@ -1163,6 +1193,7 @@ namespace BotMovement
                 rItr->second.acceptRadius = acceptRadius;
                 rItr->second.allowMount = allowMount;
                 rItr->second.holdReason = NavHoldReason::None;
+                rItr->second.preferWaypoint = preferWaypoint;
                 expectedRequestGen = rItr->second.requestGeneration;
                 // If previous first-leg attempt had no path (movementCommandId == 0), retry first leg when cooldown expires
                 if (rItr->second.movementCommandId == 0)

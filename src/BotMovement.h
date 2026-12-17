@@ -61,6 +61,8 @@ namespace BotMovement
     LocomotionToken MoveToInternal(Player* bot, MoveOwner owner, float x, float y, float z, bool forceDestination, MoveMode executionMode, std::optional<MovementDispatchGuard> guard = std::nullopt, NavFailureKind* outFailureKind = nullptr);
 
     // Goal-directed multi-leg travel with progress tracking, navmesh-aware detour, and backtrack recovery.
+    NavStatus Navigate(Player* bot, MoveOwner owner, uint64 goalId, float x, float y, float z, float acceptRadius, LocomotionToken* outToken, bool allowMount, bool preferWaypoint);
+    // Kept because object files built before preferWaypoint existed call this exact signature; it is the old behaviour, unchanged.
     NavStatus Navigate(Player* bot, MoveOwner owner, uint64 goalId, float x, float y, float z, float acceptRadius, LocomotionToken* outToken = nullptr, bool allowMount = true);
 
     // Arbitrated following: idempotent with deadzone hysteresis to eliminate generator ping-pong.
@@ -90,7 +92,12 @@ namespace BotMovement
     bool Stop(Player* bot, LocomotionToken const& token);
 
     // Administrative intentional force cancellation: releases or stops whatever command currently belongs to owner.
-    void ForceStopOwner(Player* bot, MoveOwner owner);
+void ForceStopOwner(Player* bot, MoveOwner owner);
+    // Why the last Navigate for this bot did not issue a movement, and how many geometric NoPath strikes the current request has. A refused
+    // first leg still answers Moving for four seconds (the recheck cooldown), so without this readback a battleground objective that never
+    // issued a single move looks exactly like one that is walking.
+    NavFailureKind LastFailureKind(Player* bot);
+    uint8 NoPathStrikes(Player* bot);
     void ForceReleaseOwner(Player* bot, MoveOwner owner);
 
     // Drops the bot's locomotion claim outright, whoever holds it. A revive or a summon landing
