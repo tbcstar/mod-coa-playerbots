@@ -174,49 +174,30 @@ BotGearPolicy::ItemLevelBand const* GroupBand(Player* bot)
     return found == groupBands.end() ? nullptr : &found->second;
 }
 
-// Why the levelling-era gate refuses an item (nullptr when it accepts). `band` only applies at the
-// level cap: it is the group band when the bot wears one, and nullptr means the fixed tier-one band.
-char const* RejectDetail(uint8 level, ItemTemplate const* item, BotGearPolicy::ItemLevelBand const* band = nullptr)
+// Why the gate refuses an item (nullptr when it accepts). Usability is the whole level rule, which is
+// also where "the pool is empty" comes from: required level, quality the level allows, the event and
+// display guards, the levelling-era exclusion list and power ceiling. Item level is absent on
+// purpose: as a band it could refuse every candidate a slot had and left bots without a piece at all.
+// It now only ranks the candidates that pass here (BotGear::ItemLevelTarget, PreferredPiece).
+char const* RejectDetail(uint8 level, ItemTemplate const* item)
 {
     if (!item)
         return "no-item";
-    if (level >= BotGearPolicy::HeirloomLevelCap && band)
-    {
-        // A group band replaces the fixed item-level ceiling with the adjusted level it asks for: the
-        // realm's level-60 pool reaches raw item levels far above MaxItemLevel(60) and epics keep their
-        // raw item level (see BotGearPolicy::GroupGearMaxItemLevel). Usability and the level window
-        // still hold; only the item-level window moves.
-        if (item->RequiredLevel > level || item->Quality > BotGearPolicy::MaxQuality(level))
-            return "fits-level";
-    }
-    else if (!BotGearPolicy::FitsLevel(level, item->RequiredLevel, item->ItemLevel, item->Quality))
-        return "fits-level";
+    if (!BotGearPolicy::UsableLevel(level, item->RequiredLevel, item->Quality))
+        return "required-level";
     if (item->HolidayId || item->Map || item->Area || BotAI::IsProfessionTool(item))
         return "event-or-tool";
     if (!LoadCatalogue())
         return "catalogue";
-    // The exclusion list is a levelling-era guard (event vendors, event loot, vanity sets); the T1 band
-    // at the cap is a closed set of its own, and those pieces are sold by the realm's own vendors.
+    // The exclusion list is a levelling-era guard (event vendors, event loot, vanity sets); the cap
+    // outfit comes from the realm's own item pool, so it does not need that list.
     if (level < BotGearPolicy::HeirloomLevelCap && excluded.count(item->ItemId))
         return "excluded";
     if ((item->InventoryType == INVTYPE_HEAD || item->InventoryType == INVTYPE_SHOULDERS) &&
         (!item->DisplayInfoID || missingEquipmentDisplays.count(item->DisplayInfoID)))
         return "display";
-    if (level >= BotGearPolicy::HeirloomLevelCap && band)
-    {
-        // The group band is an upgrade target, never a floor. A band derived from the leader's average
-        // can sit above every candidate the realm's pool has for this bot; refusing the fixed tier-one
-        // epics in that case left it with no candidate at all and an empty outfit. The tier-one band is
-        // therefore always acceptable too (see BotGearPolicy::CapAccepts).
-        if (!BotGearPolicy::CapAccepts(
-                item->GetItemLevelIncludingQuality(level), item->ItemLevel, item->Quality, band))
-            return "group-band";
-    }
-    else if (level >= BotGearPolicy::HeirloomLevelCap &&
-        !BotGearPolicy::IsTierOnePiece(item->ItemLevel, item->Quality))
-        return "tier-one-band";
-    // Same reasoning for the power ceiling: it keeps levelling gear from out-scaling the bot, while a
-    // tier-one piece is defined by the band and may legitimately carry a full set of power spells.
+    // Power ceiling: keeps levelling gear from out-scaling the bot. At the cap there is no ceiling --
+    // the pool is what the realm has, and the target only orders it.
     unsigned powerCap = level < 60 ? 0 : level < 80 ? 15 : 25;
     if (level < BotGearPolicy::HeirloomLevelCap && (ItemPower(item, true) > powerCap || ItemPower(item, false) > powerCap))
         return "power-cap";
@@ -261,6 +242,26 @@ void ClearItemLevelBand(Player* bot)
 bool HasItemLevelBand(Player* bot)
 {
     return GroupBand(bot) != nullptr;
+}
+
+// The item level a bot's outfit aims for, in the adjusted unit ItemTemplate::GetItemLevelIncludingQuality
+// reports. A grouped companion aims at the centre of the band its group pass set (the leader's average
+// plus +10..15, see BotGearPolicy::GroupGearDelta*); a solo bot aims at the tier-one outfit the level
+// cap promises, or at the curve a bot of its own level wears below the cap, and never below what it
+// already wears -- an outfit stronger than that target keeps its pieces (OutfitUpgrade), so this
+// number is a preference the pool ranks by, never an acceptance gate.
+float ItemLevelTarget(Player* bot)
+{
+    if (!bot)
+        return 0.0f;
+    if (BotGearPolicy::ItemLevelBand const* band = GroupBand(bot))
+        return BotGearPolicy::ItemLevelBandCentre(*band);
+    uint8 const level = bot->GetLevel();
+    float const aim = level >= BotGearPolicy::HeirloomLevelCap
+        ? 0.5f * float(BotGearPolicy::TierOneItemLevelLow + BotGearPolicy::TierOneItemLevelHigh)
+        : float(BotGearPolicy::MaxItemLevel(level));
+    float const worn = bot->GetAverageItemLevel();
+    return worn > aim ? worn : aim;
 }
 
 // Heirloom gate: the quality bit is the authority (name matching is never used anywhere in the gear
@@ -390,13 +391,14 @@ bool HeirloomCoversInventoryType(Player* bot, uint32 inventoryType)
     return worn < available.size();
 }
 
-// The normal-item gate: level/quality/item-level rules (with the group band at the cap), the armour
-// proficiency the class tier allows, and what the engine says the bot can actually equip.
-bool AllowedNormalPiece(Player* bot, ItemTemplate const* item, BotGearPolicy::ItemLevelBand const* band)
+// The normal-item gate: usability (required level and quality, see RejectDetail), the armour
+// proficiency the class tier allows, and what the engine says the bot can actually equip. There is no
+// item-level rule here any more: that is the pool's ranking problem, not a reason to refuse a piece.
+bool AllowedNormalPiece(Player* bot, ItemTemplate const* item)
 {
     if (!item)
         return false;
-    if (RejectDetail(bot->GetLevel(), item, band))
+    if (RejectDetail(bot->GetLevel(), item))
         return false;
     if (!ArmorProficiencyAllowed(bot, item))
         return false;
@@ -410,9 +412,9 @@ bool AllowedNormalPiece(Player* bot, ItemTemplate const* item, BotGearPolicy::It
 namespace
 {
 // The AllowedNormalPiece gate, naming the category that refused the piece (nullptr when accepted).
-char const* RejectNormalPieceDetail(Player* bot, ItemTemplate const* item, BotGearPolicy::ItemLevelBand const* band)
+char const* RejectNormalPieceDetail(Player* bot, ItemTemplate const* item)
 {
-    if (char const* detail = RejectDetail(bot->GetLevel(), item, band))
+    if (char const* detail = RejectDetail(bot->GetLevel(), item))
         return detail;
     if (!ArmorProficiencyAllowed(bot, item))
         return "armor-proficiency";
@@ -452,12 +454,12 @@ char const* RejectReason(Player* bot, ItemTemplate const* item)
             return nullptr;
         if (HeirloomCoversInventoryType(bot, item->InventoryType))
             return "heirloom-slot";
-        return RejectNormalPieceDetail(bot, item, nullptr);
+        return RejectNormalPieceDetail(bot, item);
     }
-    // A grouped companion keeps the band its group pass chose, and the fixed tier-one band stays a
-    // floor under it: the band outlives the pass that set it, so a band the pool cannot fill must not
-    // leave the bot with nothing to wear (BotGearPolicy::CapAccepts).
-    return RejectNormalPieceDetail(bot, item, GroupBand(bot));
+    // A grouped companion keeps the band its group pass chose, but the band no longer decides
+    // acceptance: it is the target the pool ranks by (ItemLevelTarget), so a band the pool cannot fill
+    // costs the bot nothing -- it wears the nearest pieces the pool has.
+    return RejectNormalPieceDetail(bot, item);
 }
 
 void NoteEmptyPool(Player* bot, uint32 itemClass, uint32 subclass, uint32 inventoryType, uint8 level,

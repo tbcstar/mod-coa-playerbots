@@ -5,28 +5,59 @@
 int main()
 {
     using namespace BotGearPolicy;
-    assert(!FitsLevel(5, 0, 174, 3));
-    assert(!FitsLevel(5, 1, 435, 2));
-    assert(FitsLevel(5, 5, 12, 2));
-    assert(!FitsLevel(5, 6, 12, 2));
-    assert(!FitsLevel(5, 5, 12, 3));
-    assert(!FitsLevel(0, 0, 1, 1));
-    assert(!FitsLevel(80, 80, 0, 4));
-    assert(!FitsLevel(80, 80, 813, 4));
+    // Usability is required level plus the quality the level allows, and nothing about item level:
+    // the item-level ceiling that used to sit here refused every candidate a slot had on this realm
+    // and left bots without a piece, so it moved out of the gate and into the outfit target.
+    assert(UsableLevel(5, 5, 2));
+    assert(!UsableLevel(5, 6, 2));
+    assert(!UsableLevel(5, 5, 3));
+    assert(!UsableLevel(0, 0, 1));
+    assert(!UsableLevel(80, 80, 0));
     for (unsigned level = 1; level <= 80; ++level)
     {
-        assert(FitsLevel(level, level, MaxItemLevel(level), MaxQuality(level)));
-        assert(!FitsLevel(level, level, MaxItemLevel(level) + 1, 1));
-        assert(!FitsLevel(level, level + 1, 1, 1));
+        assert(UsableLevel(level, level, MaxQuality(level)));
+        assert(!UsableLevel(level, level + 1, 1));
+        assert(!UsableLevel(level, level, MaxQuality(level) + 1));
     }
     assert(MaxItemLevel(60) == 92);
-    assert(!FitsLevel(60, 60, 200, 4));
-    assert(FitsLevel(60, 60, 92, 4));
+    // A level-60 bot may wear the realm's far-above-curve epics (raw item level 200+): there is no
+    // item-level argument left in the gate at all.
+    assert(UsableLevel(60, 60, 4));
     assert(PvpPower(101715) == 15);
     assert(PvePower(101615) == 15);
     assert(PvpPower(101615) == 0);
     assert(PvePower(101715) == 0);
     assert(PvpPower(9930957) == 10);
+
+    // Item level is the outfit target's business: how far a piece sits from it, and which of two
+    // pieces a slot should take.
+    assert(TargetDistance(68.0f, 68.0f) == 0.0f);
+    assert(TargetDistance(60.0f, 68.0f) == 8.0f);
+    assert(TargetDistance(226.0f, 68.0f) == 158.0f);
+    // An empty slot takes any wearable piece, however far above the target (rule: no empty positions).
+    assert(PreferredPiece(226.0f, 1.0f, -1.0f, 0.0f, 68.0f));
+    // The nearer piece wins even when the far one scores far higher, in either iteration order.
+    assert(PreferredPiece(66.0f, 1.0f, 200.0f, 99.0f, 68.0f));
+    assert(!PreferredPiece(200.0f, 99.0f, 66.0f, 1.0f, 68.0f));
+    // Same distance on both sides of the target: the role/power score decides.
+    assert(PreferredPiece(66.0f, 5.0f, 70.0f, 4.0f, 68.0f));
+    assert(!PreferredPiece(66.0f, 3.0f, 70.0f, 4.0f, 68.0f));
+    // A stronger outfit is never traded down for a nearer target.
+    assert(OutfitUpgrade(226.0f, -1.0f));
+    assert(OutfitUpgrade(68.0f, 66.0f));
+    assert(OutfitUpgrade(66.0f, 66.0f));
+    assert(!OutfitUpgrade(66.0f, 226.0f));
+    assert(!OutfitUpgrade(200.0f, 226.0f));
+    // The one report line: 15 or more above the target, and only then.
+    assert(OverTarget(226.0f, 68.0f));
+    assert(OverTarget(83.0f, 68.0f));
+    assert(!OverTarget(82.0f, 68.0f));
+    assert(!OverTarget(68.0f, 68.0f));
+    // The empty-slot warning is only honest when nothing in the pool could be worn.
+    assert(WarnEmptySlot(false));
+    assert(!WarnEmptySlot(true));
+    assert(ItemLevelBandCentre(ItemLevelBand{ 64, 68 }) == 66.0f);
+    assert(ItemLevelBandCentre(ItemLevelBand{ 132, 136 }) == 134.0f);
 
     // Level-cap group gear: the target is the leader's average item level +10..15, centred between
     // the two edges, clamped to what the realm's item pool can actually reach (MaxItemLevel(60) == 92).
@@ -71,5 +102,5 @@ int main()
     ItemLevelBand const saturated = GroupGearBand(GroupGearBandCentre(200.0f));
     assert(saturated.high == GroupGearMaxItemLevel);
     assert(!WithinGroupGearTarget(float(saturated.high), 200.0f));
-    std::cout << "Gear policy: reported low-level gear regression and all 80 level boundaries passed.\n";
+    std::cout << "Gear policy: usable-level gate, outfit target, fill-first ranking and all 80 level boundaries passed.\n";
 }

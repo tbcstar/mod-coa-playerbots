@@ -5,6 +5,11 @@
 
 namespace BotGearPolicy
 {
+// The item level a bot of this level aims for. It used to be a ceiling that refused every piece above
+// it; that is gone (see UsableLevel) because this realm's pool carries level-appropriate items far
+// above the classic curve, and refusing them left slots empty. What is left is the target: a piece's
+// distance from this number orders the candidates for a slot (TargetDistance / PreferredPiece), and
+// the group band replaces it at the cap.
 constexpr unsigned MaxItemLevel(unsigned level)
 {
     return level <= 10 ? 20 : level <= 20 ? 30 : level <= 30 ? 45 :
@@ -17,16 +22,19 @@ constexpr unsigned MaxQuality(unsigned level)
     return level <= 10 ? 2 : level < 60 ? 3 : 4;
 }
 
-constexpr bool FitsLevel(unsigned level, unsigned requiredLevel, unsigned itemLevel, unsigned quality)
+// The whole usability rule: the bot's level covers the item's RequiredLevel and the outfit at that
+// level allows the quality. Item level is deliberately NOT part of it -- a wearer can take a piece
+// whose item level is 15 or more above the target, and a slot must never stay empty because only
+// such a piece exists (the user's rule: no empty positions, higher is fine).
+constexpr bool UsableLevel(unsigned level, unsigned requiredLevel, unsigned quality)
 {
-    return level && requiredLevel <= level && itemLevel && itemLevel <= MaxItemLevel(level) &&
-        quality >= 1 && quality <= MaxQuality(level);
+    return level && requiredLevel <= level && quality >= 1 && quality <= MaxQuality(level);
 }
 
 // Bots below this level wear heirlooms only; at the cap they switch to the normal item-level roll.
 constexpr unsigned HeirloomLevelCap = 60;
 
-// Heirlooms are the one quality FitsLevel rejects on purpose (MaxQuality stops at rare before the
+// Heirlooms are the one quality UsableLevel rejects on purpose (MaxQuality stops at rare before the
 // cap), so they get their own gate: the item level a heirloom shows is the level-scaled one the core
 // computes, never the row's own ItemLevel, and heirloom rows are RequiredLevel 1.
 constexpr bool IsHeirloomQuality(unsigned quality)
@@ -39,9 +47,10 @@ constexpr bool HeirloomFitsLevel(unsigned level, unsigned requiredLevel)
     return level && level < HeirloomLevelCap && requiredLevel <= level;
 }
 
-// At the level cap a bot wears tier-one epics. The classic Molten Core tier sits at item level 66,
-// so the band is that point plus or minus two; BotGear::AllowedAtLevel enforces it for every level
-// 60 gear decision, which is why the pools, the swap check and the strip pass all agree.
+// At the level cap a bot aims for tier-one epics. The classic Molten Core tier sits at item level 66,
+// so the target is that point plus or minus two: BotGear::ItemLevelTarget returns its centre, the
+// pool ranks candidates by distance from it and TryEquipBestOf only ever trades a piece up, so the
+// outfit converges on tier one without anything being refused for leaving it.
 constexpr unsigned TierOneItemLevelLow = 64;
 constexpr unsigned TierOneItemLevelHigh = 68;
 constexpr unsigned TierOneQuality = 4; // ITEM_QUALITY_EPIC
@@ -65,9 +74,10 @@ constexpr float GroupGearBandHalfWidth = 2.0f;
 // lower qualities are discounted by ItemTemplate::GetItemLevelIncludingQuality (13 off rares, 26 off
 // normal/common); epics keep their raw item level, so the tier-one epics stay at 64-68 in both units.
 // The realm's pool does carry RequiredLevel<=60 epics well above that (raw item level >100 at level 60
-// on the 253 test realm), so the group band is allowed to ask for them; the tier-one path keeps its
-// own 92 cap. Such a band can easily lie above every candidate the pool has for the bot -- which is
-// why CapAccepts below never lets a band drop the fixed tier-one floor.
+// on the 253 test realm), so the group band is allowed to ask for them. Such a band can easily lie
+// above every candidate the pool has for the bot -- that is fine now: the band is the item level the
+// group outfit aims for, never a filter, so the bot wears the nearest pieces the pool has and the
+// over-target line (OverTarget) says when it ended up far above the player it follows.
 constexpr unsigned GroupGearMaxItemLevel = 140;
 
 struct ItemLevelBand
@@ -104,15 +114,64 @@ constexpr bool WithinGroupGearTarget(float average, float leaderAverage)
     return average >= leaderAverage + float(GroupGearDeltaLow) && average <= leaderAverage + float(GroupGearDeltaHigh);
 }
 
-// Level-cap gate for one item. A group band is an upgrade target, never a floor: the fixed tier-one
-// band stays acceptable too, so a band the realm's pool cannot fill (a leader averaging 121.2 gives
-// band 132-136 while the tier-one epics sit at 64-68) falls back to tier-one gear instead of leaving
-// the bot with no candidate at all and an empty outfit. `band == nullptr` keeps the plain tier-one rule.
-constexpr bool CapAccepts(float adjustedItemLevel, unsigned itemLevel, unsigned quality, ItemLevelBand const* band)
+// Midpoint of a band, in the same adjusted unit: the item level a grouped companion aims for
+// (BotGear::ItemLevelTarget). The band is a preference, not a gate: a piece inside it is what the
+// outfit wants, a piece outside it is still worn when it is the nearest the pool has.
+constexpr float ItemLevelBandCentre(ItemLevelBand const& band)
 {
-    if (band)
-        return band->Contains(adjustedItemLevel) || IsTierOnePiece(itemLevel, quality);
-    return IsTierOnePiece(itemLevel, quality);
+    return 0.5f * (float(band.low) + float(band.high));
+}
+
+// How far a piece sits from that target. A piece above the target and a piece below it at the same
+// distance are equally preferred: what the rule asks for is the piece nearest what the leader (or the
+// bot itself) wears, not the cheapest one that would keep the average down.
+constexpr float TargetDistance(float adjustedItemLevel, float target)
+{
+    return adjustedItemLevel < target ? target - adjustedItemLevel : adjustedItemLevel - target;
+}
+
+// Which of two candidates one slot should end up with: nearer the target wins outright, and the
+// caller's role/power score (BotAI::ScoreItemForBot + BotGear::PowerScore) only breaks a tie between
+// two pieces the same distance away -- the same jitter-and-score shape the picker used before item
+// level entered the comparison. `bestAdjustedItemLevel < 0` means nothing has been chosen yet: any
+// piece beats an empty slot, which is the point of ranking at all ("no empty positions").
+constexpr bool PreferredPiece(float candidateAdjustedItemLevel, float candidateScore,
+    float bestAdjustedItemLevel, float bestScore, float target)
+{
+    if (bestAdjustedItemLevel < 0.0f)
+        return true;
+    float const candidateDistance = TargetDistance(candidateAdjustedItemLevel, target);
+    float const bestDistance = TargetDistance(bestAdjustedItemLevel, target);
+    if (candidateDistance != bestDistance)
+        return candidateDistance < bestDistance;
+    return candidateScore > bestScore;
+}
+
+// A piece the bot already wears is never traded down for a nearer target: the ranking above decides
+// which *candidate* fills a slot, this decides whether the slot is re-filled at all. Without it a
+// bot whose outfit is already stronger than its target would lose that gear to tier-one pieces the
+// moment a pass ran, which is the opposite of "even a much stronger piece is fine".
+// `wornAdjustedItemLevel < 0` means the slot is empty or holds a piece the bot may not wear.
+constexpr bool OutfitUpgrade(float candidateAdjustedItemLevel, float wornAdjustedItemLevel)
+{
+    return wornAdjustedItemLevel < 0.0f || candidateAdjustedItemLevel >= wornAdjustedItemLevel;
+}
+
+// The one report line a re-dress may write: a worn piece starting this far above the target means the
+// pool had nothing nearer and the bot now out-gears the player it follows. Reported once per bot per
+// pass, not once per slot (BotSpawnRandom: over-target note).
+constexpr float OverTargetReportDelta = 15.0f;
+
+constexpr bool OverTarget(float adjustedItemLevel, float target)
+{
+    return adjustedItemLevel - target >= OverTargetReportDelta;
+}
+
+// "No empty position" is only broken when the pool truly had nothing wearable; the empty-slot warning
+// is honest only then, never for a slot that merely had no piece near the target.
+constexpr bool WarnEmptySlot(bool anyWearableCandidate)
+{
+    return !anyWearableCandidate;
 }
 
 constexpr unsigned PvpPower(unsigned spell)
