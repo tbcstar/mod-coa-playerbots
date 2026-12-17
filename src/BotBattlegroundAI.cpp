@@ -69,6 +69,8 @@ struct BotBGState
     float doorNudge = 0.0f;         // lateral offset tried when the walk from the door to the flag keeps failing
     std::string preGateReason;      // why the last Update() left before reaching an objective handler, so "no objective at all" is printable
     uint32 preGateMs = 0;           // throttle for the pre-gate line: a reason change logs at once, a steady one once a minute
+    uint32 pickupTraceAt = 0;       // last pickup attempt line in ms; an attempt that fails silently is what a whole match hides
+    uint32 handlerCallAt = 0;       // last direct handler call in ms, so a failing click is re-asked at most once per two seconds
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -592,24 +594,70 @@ bool BotBattlegroundAI::TryMountForTravel(Player* bot)
     return BotMovement::RequestMount(bot, MoveOwner::Battleground);
 }
 
-bool BotBattlegroundAI::TryInteractWithBGObject(Player* bot, GameObject* go)
+bool BotBattlegroundAI::TryInteractWithBGObject(Player* bot, GameObject* go, uint32* lastTraceAt, char const* purpose)
 {
-    if (!bot || !go || !go->isSpawned())
+    if (!bot || !go)
         return false;
 
-    if (bot->GetDistance(go) > 10.0f)
+    Battleground* bg = bot->GetBattleground();
+    TeamId const myTeam = bot->GetTeamId();
+    TeamId const enemyTeam = (myTeam == TEAM_ALLIANCE) ? TEAM_HORDE : TEAM_ALLIANCE;
+    float const dist3d = bot->GetDistance(go);
+    float const dist2d = bot->GetDistance2d(go->GetPositionX(), go->GetPositionY());
+    float dz = bot->GetPositionZ() - go->GetPositionZ();
+    if (dz < 0.0f)
+        dz = -dz;
+    bool const spawned = go->isSpawned();
+    bool const canUse = spawned && bot->CanUseBattlegroundObject(go);
+    // The flag state is a Warsong (or Eye of the Storm) property; other battlegrounds print 999 and only the distances matter there.
+    uint32 flagMy = 999u;
+    uint32 flagEnemy = 999u;
+    if (BattlegroundWS* wsb = dynamic_cast<BattlegroundWS*>(bg))
+    {
+        flagMy = uint32(wsb->GetFlagState(myTeam));
+        flagEnemy = uint32(wsb->GetFlagState(enemyTeam));
+    }
+
+    // One line per attempt with the field that refused it. Before this, four early returns answered `false` with nothing in the log, so a
+    // bot standing on the enemy flag stand for a whole match could report `picked-up-enemy-flag 0` and no explanation at all.
+    auto const trace = [&](char const* outcome, char const* why)
+    {
+        if (!BgLogEnabled())
+            return;
+        uint32 const now = getMSTime();
+        if (lastTraceAt)
+        {
+            if (*lastTraceAt && getMSTimeDiff(*lastTraceAt, now) < 2000)
+                return;
+            *lastTraceAt = now;
+        }
+        LOG_INFO("module.coa-playerbots.bg",
+            "BG object attempt bot {} purpose {} entry {} type {} outcome {} why {} dist3d {:.1f} dist2d {:.1f} dz {:.1f} spawned {} gostate {} "
+            "flagState my {} enemy {} canUse {} mounted {}",
+            bot->GetName(), purpose ? purpose : "-", go->GetEntry(), uint32(go->GetGoType()), outcome, why, dist3d, dist2d, dz, spawned ? 1 : 0,
+            uint32(go->GetGoState()), flagMy, flagEnemy, canUse ? 1 : 0, bot->IsMounted() ? 1 : 0);
+    };
+
+    if (!spawned)
+    {
+        trace("refused", "not-spawned");
         return false;
+    }
+    if (dist3d > 10.0f)
+    {
+        trace("refused", "dist3d-gate");
+        return false;
+    }
+    if (!canUse)
+    {
+        trace("refused", "can-use-false");
+        return false;
+    }
 
     if (bot->IsMounted())
         BotMovement::RequestDismount(bot, MoveOwner::Battleground, DismountReason::ActionForbidden);
 
-    if (BgLogEnabled())
-    {
-        static uint32 logged = 0;
-        if (logged++ < 60)
-            LOG_INFO("module.coa-playerbots.bg", "BG bot {} uses object entry {} type {} at {:.1f} yd (spawned {}, state {})", bot->GetName(),
-                go->GetEntry(), uint32(go->GetGoType()), bot->GetDistance(go), go->isSpawned() ? 1 : 0, uint32(go->GetGoState()));
-    }
+    trace("use", "dispatched");
     go->Use(bot);
     return true;
 }
@@ -1202,7 +1250,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
                 if (dist > 25.0f)
                     TryMountForTravel(bot);
 
-                if (dist <= 9.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, droppedFlag))
+                if (dist <= 9.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, droppedFlag, &state.pickupTraceAt, "wsg-return-own"))
                 {
                     BgGoalLog(bot, state, diff, "WSG", 0, "returned-own-flag", true, dist);
                     return;
@@ -1279,10 +1327,36 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
             BgGoalLog(bot, state, diff, "WSG", 1, trace, false, distXy);
         }
 
-        if (enemyFlag && enemyFlag->isSpawned() && distXy <= 9.0f && distZ <= 4.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, enemyFlag))
+        if (enemyFlag && enemyFlag->isSpawned() && distXy <= 9.0f && distZ <= 4.0f && BgCaptureEnabled())
         {
-            BgGoalLog(bot, state, diff, "WSG", 1, "picked-up-enemy-flag", true, dist3d);
-            return;
+            bool const used = TryInteractWithBGObject(bot, enemyFlag, &state.pickupTraceAt, "wsg-pickup-enemy");
+            bool const taken = bg->GetFlagState(enemyTeam) != BG_WS_FLAG_STATE_ON_BASE;
+            if (taken)
+            {
+                BgGoalLog(bot, state, diff, "WSG", 1, "picked-up-enemy-flag", true, dist3d);
+                return;
+            }
+            // Gates passed and the click was dispatched, yet the flag is still on its base. The handler returns void in this fork
+            // (Battleground.h:528), so it is asked directly at most once per two seconds and the flag state before and after is the record.
+            uint32 const nowMs = getMSTime();
+            bool const mayAskHandler = !state.handlerCallAt || getMSTimeDiff(state.handlerCallAt, nowMs) >= 2000;
+            if (used && mayAskHandler)
+            {
+                state.handlerCallAt = nowMs;
+                bg->EventPlayerClickedOnFlag(bot, enemyFlag);
+                bool const takenAfter = bg->GetFlagState(enemyTeam) != BG_WS_FLAG_STATE_ON_BASE;
+                // Straight to the log, not through BgGoalLog: its one-line-per-bot-30 s throttle swallowed the answer twelve times in the
+                // first measured match. No extra throttle here either: the attempt line above already stamped pickupTraceAt, so reusing that
+                // field swallowed this line too, and handlerCallAt already limits the call itself to once per two seconds.
+                if (BgLogEnabled())
+                {
+                    LOG_INFO("module.coa-playerbots.bg",
+                        "BG object handler-call bot {} purpose wsg-pickup-enemy entry {} taken {} dist3d {:.1f} dist2d {:.1f} dz {:.1f}",
+                        bot->GetName(), uint32(enemyFlag->GetEntry()), takenAfter ? 1 : 0, dist3d, distXy, distZ);
+                }
+                if (takenAfter)
+                    return;
+            }
         }
         BgGoalLog(bot, state, diff, "WSG", 1, "enemy-flag-approach", false, distXy);
 

@@ -1,4 +1,4 @@
-﻿/*
+/*
  * mod-coa-playerbots
  *
  * Tactical Battleground AI for CoA Companions.
@@ -44,7 +44,8 @@ private:
     static void HandleGenericBattleground(Player* bot, Battleground* bg, uint32 diff);
 
     static bool TryMountForTravel(Player* bot);
-    static bool TryInteractWithBGObject(Player* bot, GameObject* go);
+    // Throttled trace is optional: pass the last-trace timestamp and a purpose so a refused or ineffective click leaves one line behind.
+    static bool TryInteractWithBGObject(Player* bot, GameObject* go, uint32* lastTraceAt = nullptr, char const* purpose = nullptr);
     static void MoveToPoint(Player* bot, float x, float y, float z);
 };
 
