@@ -19,6 +19,8 @@
 #include "BattlegroundWS.h"
 #include "CellImpl.h"
 #include "GridNotifiers.h"
+#include <algorithm>
+#include <cmath>
 #include "GridNotifiersImpl.h"
 #include "GameObject.h"
 #include "MotionMaster.h"
@@ -1236,6 +1238,30 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
     if (isCarrier)
     {
         BgLog(bot, state, "carries the flag home");
+        // Own flag is out in the enemy's hands: standing on our stand cannot score (WSG requires our flag at base), and the whole
+        // 400 s sample showed both carriers camping their stands at 0-0. Join the hunt for whoever holds our flag instead, and come
+        // back to score once it is home.
+        if (bg->GetFlagState(myTeam) == BG_WS_FLAG_STATE_ON_PLAYER)
+        {
+            float const distHomeWait = bot->GetDistance2d(homeX, homeY);
+            if (Player* thief = ObjectAccessor::FindPlayer(bg->GetFlagPickerGUID(myTeam)))
+            {
+                // Waiting on the stand itself blocks the door for everyone else, so the carrier only announces the wait and then
+                // walks out to meet whoever holds our flag.
+                BgGoalLog(bot, state, diff, "WSG", 0, distHomeWait <= 6.0f ? "carrier-waits-own-flag" : "carrier-hunts-own-flag",
+                          false, bot->GetDistance(thief));
+                if (bot->GetDistance(thief) > 30.0f)
+                    TryMountForTravel(bot);
+                Travel(bot, 0xA103, thief->GetPositionX(), thief->GetPositionY(), thief->GetPositionZ(), 3.0f);
+                return;
+            }
+            // Nobody to hunt (the holder left the instance): step off the stand and hold the room entrance instead of idling on it.
+            BgGoalLog(bot, state, diff, "WSG", 0, "carrier-hold-off-stand", false, distHomeWait);
+            float const dx = enemyX - homeX, dy = enemyY - homeY;
+            float const len = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
+            Travel(bot, 0xA104, homeX + dx / len * 8.0f, homeY + dy / len * 8.0f, homeZ, 3.0f);
+            return;
+        }
         float distHome = bot->GetDistance2d(homeX, homeY);
         // A carrier that stalled within sight of its own stand (observed at 5.7 yd with moving 0) never entered the area trigger, so the
         // last stretch is walked straight at the stand instead of through the flag-room lane's checkpoints.
@@ -1303,6 +1329,9 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         if (Player* carrier = ObjectAccessor::FindPlayer(enemyCarrierGuid))
         {
             float distToCarrier = bot->GetDistance(carrier);
+            // One line per 30 s is enough to prove the hunt branch runs; without it a match where nobody reaches the carrier looks
+            // identical to a match where the branch was never entered.
+            BgGoalLog(bot, state, diff, "WSG", 0, "hunts-the-enemy-carrier", false, distToCarrier);
             if (distToCarrier > 30.0f)
                 TryMountForTravel(bot);
 
