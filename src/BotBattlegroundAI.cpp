@@ -245,6 +245,19 @@ void BgGoalLog(Player* bot, BotBGState& state, uint32 diff, char const* bgName, 
 // which of two similar fields applies: why=blocked-by-victim / why=blocked-by-combat here, why=far-from-flag in the flag-room approach below.
 // This is a permanent observation field, not a leftover: a match in which every bot was gated out of the objective handler produced exactly the
 // same log as a match in which the bots had no base to go to, and that ambiguity cost a whole acceptance round. Same 30 s throttle.
+// Success events must NOT go through BgGoalLog: its 30 s per-bot throttle exists to keep approach noise cheap, while a capture or pickup happens
+// once per match at most, so the throttle could only ever hide the lines that prove the objective worked (a 1:0 score next to
+// `picked-up-enemy-flag 0` in the log was exactly that). Use BgSuccessLog for them.
+void BgSuccessLog(Player* bot, char const* bgName, int node, char const* step, float yd)
+{
+    if (!BgLogEnabled())
+        return;
+    uint32 const inst = bot->GetBattleground() ? bot->GetBattleground()->GetInstanceID() : 0;
+    LOG_INFO("module.coa-playerbots.bg", "BG success bot {} bg {} node {} inst={} step {} dist {:.1f} team {} mounted {} moving {} spell {}",
+        bot->GetName(), bgName, node, inst, step, yd, uint32(bot->GetTeamId()), bot->IsMounted() ? 1 : 0, bot->isMoving() ? 1 : 0,
+        bot->IsNonMeleeSpellCast(false) ? 1 : 0);
+}
+
 void BgGoalBlocked(Player* bot, BotBGState& state, uint32 diff, Battleground* bg, char const* blockedBy)
 {
     if (!BgLogEnabled())
@@ -1252,7 +1265,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
 
                 if (dist <= 9.0f && BgCaptureEnabled() && TryInteractWithBGObject(bot, droppedFlag, &state.pickupTraceAt, "wsg-return-own"))
                 {
-                    BgGoalLog(bot, state, diff, "WSG", 0, "returned-own-flag", true, dist);
+                    BgSuccessLog(bot, "WSG", 0, "returned-own-flag", dist);
                     return;
                 }
                 BgGoalLog(bot, state, diff, "WSG", 0, "own-flag-approach", false, dist);
@@ -1333,7 +1346,7 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
             bool const taken = bg->GetFlagState(enemyTeam) != BG_WS_FLAG_STATE_ON_BASE;
             if (taken)
             {
-                BgGoalLog(bot, state, diff, "WSG", 1, "picked-up-enemy-flag", true, dist3d);
+                BgSuccessLog(bot, "WSG", 1, "picked-up-enemy-flag", dist3d);
                 return;
             }
             // Gates passed and the click was dispatched, yet the flag is still on its base. The handler returns void in this fork
