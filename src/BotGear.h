@@ -2,6 +2,7 @@
 #define COA_BOT_GEAR_H
 
 #include "Define.h"
+#include <map>
 #include <string>
 
 class Player;
@@ -18,6 +19,13 @@ void SetProbeUnlock(Player* bot, bool unlocked);
 void LockTraining(Player* bot);
 bool ArmorProficiencyAllowed(Player* bot, ItemTemplate const* item);
 bool Allowed(Player* bot, ItemTemplate const* item);
+// Same gate as Allowed, but names the category that refused the item (nullptr when it accepts) so an
+// empty candidate pool can say WHICH filter emptied it instead of silently leaving the bot naked.
+char const* RejectReason(Player* bot, ItemTemplate const* item);
+// Aggregates the reject tallies of a GearPool call that produced no candidate and writes one throttled
+// WARN (at most once per 60 s) with the accumulated counts per reason.
+void NoteEmptyPool(Player* bot, uint32 itemClass, uint32 subclass, uint32 inventoryType, uint8 level,
+    std::map<std::string, uint64> const& rejects);
 bool AllowedAtLevel(uint8 level, ItemTemplate const* item);
 // Bots below BotGearPolicy::HeirloomLevelCap wear heirlooms only (never normal gear), so both the
 // "is this piece acceptable" checks and the heirloom picker go through these two.

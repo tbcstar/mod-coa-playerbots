@@ -1960,16 +1960,25 @@ std::vector<uint32> GearPool(Player* bot, uint32 itemClass, uint32 subclass, uin
     // check picks the class out afterwards.
     bool const anyClass = level >= BotGearPolicy::HeirloomLevelCap;
     std::vector<LevelItemCandidate> matches;
+    std::map<std::string, uint64> rejects;
     for (uint32 window : { 5u, 255u })
     {
         for (LevelItemCandidate const& candidate : CandidatePool(itemClass, subclass, inventoryType, anyClass))
-            if (candidate.requiredLevel <= level && candidate.requiredLevel + window >= level &&
-                candidate.quality <= qualityCap &&
-                BotGear::Allowed(bot, sObjectMgr->GetItemTemplate(candidate.entry)))
+        {
+            if (candidate.requiredLevel > level || candidate.requiredLevel + window < level ||
+                candidate.quality > qualityCap)
+                continue;
+            char const* reason = BotGear::RejectReason(bot, sObjectMgr->GetItemTemplate(candidate.entry));
+            if (!reason)
                 matches.push_back(candidate);
+            else
+                ++rejects[reason];
+        }
         if (!matches.empty())
             break;
     }
+    if (matches.empty())
+        BotGear::NoteEmptyPool(bot, itemClass, subclass, inventoryType, level, rejects);
 
     std::sort(matches.begin(), matches.end(), [bot](LevelItemCandidate const& a, LevelItemCandidate const& b)
     {

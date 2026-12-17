@@ -20,9 +20,11 @@
 #include "WorldSession.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <deque>
 #include <set>
 #include <fstream>
+#include <map>
 #include <unordered_set>
 #include <unordered_map>
 #include <vector>
@@ -405,10 +407,39 @@ bool AllowedNormalPiece(Player* bot, ItemTemplate const* item, BotGearPolicy::It
 }
 } // namespace
 
+namespace
+{
+// The AllowedNormalPiece gate, naming the category that refused the piece (nullptr when accepted).
+char const* RejectNormalPieceDetail(Player* bot, ItemTemplate const* item, BotGearPolicy::ItemLevelBand const* band)
+{
+    if (char const* detail = RejectDetail(bot->GetLevel(), item, band))
+        return detail;
+    if (!ArmorProficiencyAllowed(bot, item))
+        return "armor-proficiency";
+    if (bot->CanUseItem(item) != EQUIP_ERR_OK)
+        return "can-use";
+    bool pvp = bot->InBattleground() || bot->InArena() || bot->GetPlayerSetting("coa.bot.gear", 0).value == 1;
+    if (ItemPower(item, !pvp) && !ItemPower(item, pvp))
+        return "power-gate";
+    return nullptr;
+}
+
+// Counters behind NoteEmptyPool. The world thread is the only writer (GearPool runs from the gear
+// passes), so plain containers are enough.
+std::map<std::string, uint64> emptyPoolRejects;
+uint64 emptyPoolCalls = 0;
+std::chrono::steady_clock::time_point emptyPoolLastLog{};
+} // namespace
+
 bool Allowed(Player* bot, ItemTemplate const* item)
 {
-    if (!bot)
-        return false;
+    return RejectReason(bot, item) == nullptr;
+}
+
+char const* RejectReason(Player* bot, ItemTemplate const* item)
+{
+    if (!bot || !item)
+        return "no-item";
     if (IsHeirloomOnlyLevel(bot->GetLevel()))
     {
         // Heirlooms are the first choice below the cap, not the only legal one. A slot no heirloom
@@ -418,13 +449,54 @@ bool Allowed(Player* bot, ItemTemplate const* item)
         // exactly there (HeirloomCoversInventoryType tells the two cases apart), and a levelling bot
         // never trades an heirloom it already wears for one: the fallback pass only fills empty slots.
         if (AllowedHeirloom(bot, item))
-            return true;
-        return !HeirloomCoversInventoryType(bot, item->InventoryType) && AllowedNormalPiece(bot, item, nullptr);
+            return nullptr;
+        if (HeirloomCoversInventoryType(bot, item->InventoryType))
+            return "heirloom-slot";
+        return RejectNormalPieceDetail(bot, item, nullptr);
     }
     // A grouped companion keeps the band its group pass chose, and the fixed tier-one band stays a
     // floor under it: the band outlives the pass that set it, so a band the pool cannot fill must not
     // leave the bot with nothing to wear (BotGearPolicy::CapAccepts).
-    return AllowedNormalPiece(bot, item, GroupBand(bot));
+    return RejectNormalPieceDetail(bot, item, GroupBand(bot));
+}
+
+void NoteEmptyPool(Player* bot, uint32 itemClass, uint32 subclass, uint32 inventoryType, uint8 level,
+    std::map<std::string, uint64> const& rejects)
+{
+    for (auto const& entry : rejects)
+        emptyPoolRejects[entry.first] += entry.second;
+    ++emptyPoolCalls;
+    auto const now = std::chrono::steady_clock::now();
+    if (emptyPoolLastLog.time_since_epoch().count() != 0 &&
+        now - emptyPoolLastLog < std::chrono::seconds(60))
+        return;
+    emptyPoolLastLog = now;
+    std::vector<std::pair<uint64, std::string>> ranked;
+    ranked.reserve(emptyPoolRejects.size());
+    for (auto const& entry : emptyPoolRejects)
+        ranked.emplace_back(entry.second, entry.first);
+    std::sort(ranked.begin(), ranked.end(), [](auto const& a, auto const& b)
+    {
+        return a.first != b.first ? a.first > b.first : a.second < b.second;
+    });
+    std::string summary;
+    for (size_t i = 0; i < ranked.size() && i < 8; ++i)
+    {
+        if (!summary.empty())
+            summary += ", ";
+        summary += ranked[i].second + "=" + std::to_string(ranked[i].first);
+    }
+    std::string bandText = "tier-one";
+    if (bot)
+        if (BotGearPolicy::ItemLevelBand const* band = GroupBand(bot))
+            bandText = std::to_string(band->low) + "-" + std::to_string(band->high);
+    LOG_WARN("module.coa-playerbots.gear",
+        "Bot gear: no candidate for '{}' (level {}, class {}, itemClass {}, subclass {}, inventoryType {}, "
+        "band {}): {} empty-pool call(s) since the last report, rejected item checks: {}.",
+        bot ? bot->GetName() : "?", level, bot ? uint32(bot->getClass()) : 0u, itemClass, subclass, inventoryType,
+        bandText, emptyPoolCalls, summary.empty() ? "none" : summary);
+    emptyPoolRejects.clear();
+    emptyPoolCalls = 0;
 }
 
 float PowerScore(Player* bot, ItemTemplate const* item)
