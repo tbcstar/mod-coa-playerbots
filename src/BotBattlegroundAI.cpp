@@ -980,7 +980,21 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
         }
     }
 
-    if (ShouldFight(bot, bg, state, diff, engageRadius, !flagObjective))
+    // A Warsong Gulch hunt is the one fight the objective gate has to allow. With both teams holding the other's flag every bot has a flag
+    // objective, and turning acquisition off for all of them left seven bots stacked on the enemy carrier at 0 yd with victim 0 and
+    // combat 0 (score 0:0). Only that carrier matters: inside 12 yards the bot may start the fight, which must not be widened to a general
+    // "attack anything on the way" rule, because that is what keeps a team in the middle of the map instead of at its objective.
+    bool const huntCarrierNear = [&]() {
+        BattlegroundWS* ws = (bg->GetBgTypeID() == BATTLEGROUND_WS) ? static_cast<BattlegroundWS*>(bg) : nullptr;
+        if (!ws || ws->GetFlagState(bot->GetTeamId()) != BG_WS_FLAG_STATE_ON_PLAYER)
+            return false;
+        Player* enemyCarrier = ObjectAccessor::FindPlayer(ws->GetFlagPickerGUID(bot->GetTeamId()));
+        if (!enemyCarrier || !enemyCarrier->IsAlive() || bot->GetDistance(enemyCarrier) > 12.0f)
+            return false;
+        BgGoalLog(bot, state, diff, "WSG", 0, "hunt-acquire-allowed", true, bot->GetDistance(enemyCarrier));
+        return true;
+    }();
+    if (ShouldFight(bot, bg, state, diff, engageRadius, !flagObjective || huntCarrierNear))
     {
         if (!objectiveCritical && !objectiveRush)
         {
