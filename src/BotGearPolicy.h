@@ -126,5 +126,17 @@ constexpr unsigned PvePower(unsigned spell)
 {
     return spell >= 101600 && spell <= 101699 ? spell - 101600 : 0;
 }
+
+// The level-cap power gate (BotGear::AllowedNormalPiece / RejectNormalPieceDetail): a piece that
+// only carries the other context's power is refused. PvE context (levelling, open world, dungeon)
+// refuses PvP-only pieces; PvP context (in a battleground/arena, or the persisted coa.bot.gear flag
+// set when a bot joins a battleground queue) refuses PvE-only pieces. A piece with no ON_EQUIP power
+// in either list, or with both, always passes.
+constexpr bool PowerGateAccepts(bool pvpContext, unsigned pvePower, unsigned pvpPower)
+{
+    if (pvpContext)
+        return pvePower == 0 || pvpPower > 0;
+    return pvpPower == 0 || pvePower > 0;
+}
 }
 #endif

@@ -403,7 +403,7 @@ bool AllowedNormalPiece(Player* bot, ItemTemplate const* item, BotGearPolicy::It
     if (bot->CanUseItem(item) != EQUIP_ERR_OK)
         return false;
     bool pvp = bot->InBattleground() || bot->InArena() || bot->GetPlayerSetting("coa.bot.gear", 0).value == 1;
-    return !ItemPower(item, !pvp) || ItemPower(item, pvp);
+    return BotGearPolicy::PowerGateAccepts(pvp, ItemPower(item, false), ItemPower(item, true));
 }
 } // namespace
 
@@ -419,7 +419,7 @@ char const* RejectNormalPieceDetail(Player* bot, ItemTemplate const* item, BotGe
     if (bot->CanUseItem(item) != EQUIP_ERR_OK)
         return "can-use";
     bool pvp = bot->InBattleground() || bot->InArena() || bot->GetPlayerSetting("coa.bot.gear", 0).value == 1;
-    if (ItemPower(item, !pvp) && !ItemPower(item, pvp))
+    if (!BotGearPolicy::PowerGateAccepts(pvp, ItemPower(item, false), ItemPower(item, true)))
         return "power-gate";
     return nullptr;
 }

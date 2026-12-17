@@ -1894,10 +1894,18 @@ struct LevelItemCandidate
 };
 
 // Index the already-loaded item templates once; repairing a bot never scans the item SQL table.
+// Both views are built in the same pass, regardless of who calls first: a class-agnostic pool
+// (anyClass=true, used from the level cap where the tier pieces are class restricted and
+// BotGear::Allowed's CanUseItem picks the class out later) and a class-free pool (anyClass=false,
+// used while levelling, which keeps only items every class may wear). Building only the caller's
+// view left the other view's keys missing for the rest of the process: a level-1 bot repaired first
+// at startup made every level-60 pool come back empty (no candidate, rejected item checks: none).
 std::vector<LevelItemCandidate> const& CandidatePool(uint32 itemClass, uint32 subclass, uint32 inventoryType,
     bool anyClass = false)
 {
-    static std::unordered_map<uint64, std::vector<LevelItemCandidate>> cache;
+    static std::unordered_map<uint64, std::vector<LevelItemCandidate>> unrestrictedCache;
+    static std::unordered_map<uint64, std::vector<LevelItemCandidate>> classFreeCache;
+    static std::vector<LevelItemCandidate> const emptyPool;
     static bool loaded = false;
     if (!loaded)
     {
@@ -1906,22 +1914,22 @@ std::vector<LevelItemCandidate> const& CandidatePool(uint32 itemClass, uint32 su
         {
             if ((item.Class != ITEM_CLASS_WEAPON && item.Class != ITEM_CLASS_ARMOR) ||
                 item.Quality < ITEM_QUALITY_NORMAL || item.Quality > ITEM_QUALITY_EPIC ||
-                (!anyClass && item.AllowableClass != uint32(-1)) ||
                 item.RequiredSkill || item.RequiredSpell ||
                 item.RequiredHonorRank || item.RequiredCityRank || item.RequiredReputationFaction ||
                 item.Map || item.Area || item.HolidayId ||
                 (item.AllowableRace != uint32(-1) && (item.AllowableRace & 1791) != 1791))
                 continue;
             uint64 key = (uint64(item.Class) << 40) | (uint64(item.SubClass) << 24) | item.InventoryType;
-            if (anyClass)
-                key |= uint64(1) << 48;
-            cache[key].push_back({item.RequiredLevel, item.ItemLevel, entry, item.Quality});
+            LevelItemCandidate candidate{ item.RequiredLevel, item.ItemLevel, entry, item.Quality };
+            unrestrictedCache[key].push_back(candidate);
+            if (item.AllowableClass == uint32(-1))
+                classFreeCache[key].push_back(candidate);
         }
     }
     uint64 key = (uint64(itemClass) << 40) | (uint64(subclass) << 24) | inventoryType;
-    if (anyClass)
-        key |= uint64(1) << 48;
-    return cache[key];
+    auto const& cache = anyClass ? unrestrictedCache : classFreeCache;
+    auto found = cache.find(key);
+    return found == cache.end() ? emptyPool : found->second;
 }
 
 // Highest quality one gear slot may roll for a bot of this level: mostly greens while levelling,
