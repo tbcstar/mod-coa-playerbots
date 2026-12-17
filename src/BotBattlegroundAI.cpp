@@ -74,6 +74,7 @@ struct BotBGState
     uint32 pickupTraceAt = 0;       // last pickup attempt line in ms; an attempt that fails silently is what a whole match hides
     uint32 handlerCallAt = 0;       // last direct handler call in ms, so a failing click is re-asked at most once per two seconds
     bool carrierFinalLegLogged = false; // WSG: the carrier's last-stretch line logs once per carrier stint, not every tick
+    uint32 huntCheckMs = 0;         // WSG: throttle for the hunt attribution line that separates a relation gate from an acquisition gate
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -1332,6 +1333,19 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
             // One line per 30 s is enough to prove the hunt branch runs; without it a match where nobody reaches the carrier looks
             // identical to a match where the branch was never entered.
             BgGoalLog(bot, state, diff, "WSG", 0, "hunts-the-enemy-carrier", false, distToCarrier);
+            // Same-coordinate-but-no-attack needs one line that tells a relation refusal from an acquisition refusal: the objective
+            // gate passes acquisitionAllowed=false while a flag objective is in hand, so "victim 0 combat 0 acq 0" means the bot was
+            // never allowed to start the fight, not that it could not see a hostile.
+            uint32 const nowHunt = getMSTime();
+            if (state.huntCheckMs == 0 || nowHunt - state.huntCheckMs >= 30000)
+            {
+                state.huntCheckMs = nowHunt;
+                LOG_INFO("module.bots.battleground", "BG hunt-check bot {} team {} inst={} carrier {} team {} dist {:.1f} rel {} alive {} atk {} victim {} combat {} acq {} moving {}",
+                         bot->GetName(), static_cast<uint32>(bot->GetTeamId()), bg->GetInstanceID(), carrier->GetName(),
+                         static_cast<uint32>(carrier->GetTeamId()), distToCarrier, bot->IsHostileTo(carrier) ? 1 : 0,
+                         carrier->IsAlive() ? 1 : 0, bot->IsValidAttackTarget(carrier) ? 1 : 0, bot->GetVictim() ? 1 : 0,
+                         bot->IsInCombat() ? 1 : 0, 0, bot->isMoving() ? 1 : 0);
+            }
             if (distToCarrier > 30.0f)
                 TryMountForTravel(bot);
 
