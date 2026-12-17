@@ -71,6 +71,7 @@ struct BotBGState
     uint32 preGateMs = 0;           // throttle for the pre-gate line: a reason change logs at once, a steady one once a minute
     uint32 pickupTraceAt = 0;       // last pickup attempt line in ms; an attempt that fails silently is what a whole match hides
     uint32 handlerCallAt = 0;       // last direct handler call in ms, so a failing click is re-asked at most once per two seconds
+    bool carrierFinalLegLogged = false; // WSG: the carrier's last-stretch line logs once per carrier stint, not every tick
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -1236,6 +1237,22 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
     {
         BgLog(bot, state, "carries the flag home");
         float distHome = bot->GetDistance2d(homeX, homeY);
+        // A carrier that stalled within sight of its own stand (observed at 5.7 yd with moving 0) never entered the area trigger, so the
+        // last stretch is walked straight at the stand instead of through the flag-room lane's checkpoints.
+        if (distHome > 5.5f && distHome <= 12.0f)
+        {
+            BgGoalLog(bot, state, diff, "WSG", 0, state.carrierFinalLegLogged ? "carrier-final-leg-repeat" : "carrier-final-leg", false, distHome);
+            state.carrierFinalLegLogged = true;
+            NavStatus nav = BotMovement::Navigate(bot, MoveOwner::Battleground, 0xA1FF, homeX, homeY, homeZ, 2.5f, nullptr, true, true);
+            if (nav == NavStatus::Blocked || nav == NavStatus::Stuck)
+            {
+                BgGoalLog(bot, state, diff, "WSG", 0, "carrier-final-leg-blocked", false, distHome);
+                state.carrierFinalLegLogged = false;
+                ReleaseAssignment(bot, state);
+                state.objectiveSwitchCooldownMs = 0;
+            }
+            return;
+        }
         if (distHome > 5.0f)
         {
             BgGoalLog(bot, state, diff, "WSG", 0, "wants-carry-flag-home", false, distHome);
@@ -1244,12 +1261,15 @@ void BotBattlegroundAI::HandleWarsongGulch(Player* bot, BattlegroundWS* bg, uint
         else
         {
             // at the flag stand: the capture counts when the carrier enters the trigger and the own flag is home
+            BgGoalLog(bot, state, diff, "WSG", 0, "carrier-at-stand", true, distHome);
+            state.carrierFinalLegLogged = false;
             if (bg->GetFlagState(myTeam) == BG_WS_FLAG_STATE_ON_BASE)
                 ReportAreaTrigger(bot, myTeam == TEAM_HORDE ? uint32(BG_WS_TRIGGER_HORDE_FLAG_SPAWN) : uint32(BG_WS_TRIGGER_ALLIANCE_FLAG_SPAWN));
             BotMovement::ForceStopOwner(bot, MoveOwner::Battleground);
         }
         return;
     }
+    state.carrierFinalLegLogged = false;
 
     // 2. Friendly flag dropped on ground nearby: return it!
     if (bg->GetFlagState(myTeam) == BG_WS_FLAG_STATE_ON_GROUND)
