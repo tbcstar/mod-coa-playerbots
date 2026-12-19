@@ -5979,6 +5979,11 @@ void UpdateHealer(Player* bot, uint32 diff, BotAIState& state)
         CombatContext utilityContext = CombatContext::Build(bot, threat);
         if (BotAI::CombatUtility::Execute(bot, utilityContext, diff, state.nextCastAllowedMs))
             return;
+        if (BotAvoidance::HasActiveNexusSurgeCast(bot))
+        {
+            BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
+            return;
+        }
         // Nobody needs healing right now -- a real healer doesn't stand idle with a full
         // group, they contribute damage. Dps, not Tank: a Healer bot has no business trying
         // to hold aggro just because there's nothing to heal this tick. profileRole is also
@@ -6867,6 +6872,20 @@ void TryEngageWorldPvpPlayer(Player* bot, uint32 /*diff*/)
 }
 } // namespace
 
+void UpdateNexusAvoidanceDefense(Player* bot, uint32 diff, BotAIState& state)
+{
+    if (!BotAvoidance::IsOutsideActiveNexusSurgeAreas(bot))
+        return;
+    if (state.nextCastAllowedMs > diff)
+    {
+        state.nextCastAllowedMs -= diff;
+        return;
+    }
+    state.nextCastAllowedMs = 0;
+    CombatContext context = CombatContext::Build(bot, FindGroupCombatTarget(bot, bot->GetGroup()));
+    BotAI::CombatUtility::Execute(bot, context, diff, state.nextCastAllowedMs);
+}
+
 void Update(Player* bot, uint32 diff)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::AI);
@@ -7099,6 +7118,12 @@ void Update(Player* bot, uint32 diff)
     {
         uint32 activeSpec = bot->GetPlayerSetting("core.ascension_active_spec", 0).value;
         state.role = GetRoleForClassSpec(bot->getClass(), activeSpec);
+    }
+
+    if (BotAvoidance::TryHandleNexusMechanics(bot))
+    {
+        UpdateNexusAvoidanceDefense(bot, diff, state);
+        return;
     }
 
     // Battleground AI: handles objectives, gates, mount travel, and proactive targeting

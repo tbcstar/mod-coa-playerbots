@@ -3,6 +3,15 @@
 #include "BotBossKnowledge.h"
 #include "dungeon/DungeonRuntime.h"
 #include "BotMovement.h"
+#include "BotAI.h"
+#include "BotMgr.h"
+#include "NexusSurvivalPolicy.h"
+#include "engine/CastGuard.h"
+#include "engine/SpellPredicates.h"
+#include "Group.h"
+#include "InstanceScript.h"
+#include "Map.h"
+#include "PathGenerator.h"
 #include "dialogue/TacticalCalloutManager.h"
 #include "Player.h"
 #include "Creature.h"
@@ -16,11 +25,109 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include <cmath>
+#include <algorithm>
+#include <list>
+#include <optional>
+#include <unordered_map>
+#include <vector>
 
 using namespace CoaDungeon;  // the scripted dungeon code, kept apart from mod-dungeon-clear
 
 namespace
 {
+    struct NexusSurgeArea
+    {
+        Creature* caster;
+        float radius;
+    };
+
+    bool ShouldAvoidFrontal(Player* bot, Creature* boss)
+    {
+        if (boss->GetVictim() == bot || (bot->GetMapId() == 576 && boss->GetEntry() == 26723))
+            return false;
+        Group* group = bot->GetGroup();
+        return !(bot->GetMapId() == 576 && group
+            && sBotMgr->IsAutoDungeonModeEnabled(group->GetLeaderGUID())
+            && BotAI::GetRole(bot->GetGUID()) == BotRole::Tank);
+    }
+
+    std::vector<NexusSurgeArea> ActiveNexusSurges(Player* bot)
+    {
+        std::vector<NexusSurgeArea> areas;
+        std::list<Creature*> creatures;
+        bot->GetCreatureListWithEntryInGrid(creatures, 26737, 45.0f);
+        for (Creature* creature : creatures)
+        {
+            Spell* spell = creature->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!creature->IsAlive() || !spell || !creature->IsNonMeleeSpellCast(false, false, true)
+                || !NexusSurvivalPolicy::IsManaSurgeAreaCast(spell->GetSpellInfo()->Id))
+                continue;
+            float radius = 0.0f;
+            for (uint8 index = 0; index < MAX_SPELL_EFFECTS; ++index)
+                if (auto const* entry = spell->GetSpellInfo()->Effects[index].RadiusEntry)
+                    radius = std::max(radius, entry->RadiusMax);
+            if (radius > 0.0f)
+                areas.push_back({creature, radius});
+        }
+        return areas;
+    }
+
+    std::optional<bool> TryNexusHazardEscape(Player* bot, float centerX, float centerY, float escapeDistance,
+        std::optional<float> direction = std::nullopt)
+    {
+        Group* group = bot->GetGroup();
+        if (bot->GetMapId() != 576 || !group || !sBotMgr->IsAutoDungeonModeEnabled(group->GetLeaderGUID()))
+            return std::nullopt;
+        auto areas = ActiveNexusSurges(bot);
+        Player* anchor = nullptr;
+        BotRole anchorRole = BotAI::GetRole(bot->GetGUID()) == BotRole::Healer ? BotRole::Tank : BotRole::Healer;
+        for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource(); member && member != bot && member->IsAlive()
+                && bot->IsInMap(member) && BotAI::GetRole(member->GetGUID()) == anchorRole)
+                anchor = member;
+        float angle = direction.value_or(std::atan2(bot->GetPositionY() - centerY, bot->GetPositionX() - centerX));
+        for (float offset : { 0.0f, float(M_PI) / 4.0f, -float(M_PI) / 4.0f,
+            float(M_PI) / 2.0f, -float(M_PI) / 2.0f, 3.0f * float(M_PI) / 4.0f,
+            -3.0f * float(M_PI) / 4.0f, float(M_PI) })
+        {
+            if (direction && std::fabs(offset) > float(M_PI) / 4.0f)
+                continue;
+            float x = centerX + escapeDistance * std::cos(angle + offset);
+            float y = centerY + escapeDistance * std::sin(angle + offset);
+            if (!std::all_of(areas.begin(), areas.end(), [x, y](NexusSurgeArea const& area)
+                {
+                    return NexusSurvivalPolicy::IsOutsideAreaCast(std::hypot(x - area.caster->GetPositionX(),
+                        y - area.caster->GetPositionY()), area.radius);
+                }))
+                continue;
+            float z = bot->GetPositionZ();
+            bot->UpdateAllowedPositionZ(x, y, z);
+            if (!std::isfinite(z) || !bot->IsWithinLOS(x, y, z))
+                continue;
+            PathGenerator path(bot);
+            bool fullPath = path.CalculatePath(x, y, z, false)
+                && !(path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_NOT_USING_PATH | PATHFIND_INCOMPLETE));
+            if (!fullPath)
+                continue;
+            for (auto const& point : path.GetPath())
+                if (std::fabs(point.z - bot->GetPositionZ()) > 3.0f)
+                    fullPath = false;
+            float nextDistance = anchor ? std::hypot(std::hypot(x - anchor->GetPositionX(),
+                y - anchor->GetPositionY()), z - anchor->GetPositionZ()) : 0.0f;
+            bool healingLOS = !anchor || bot->GetMap()->isInLineOfSight(x, y, z + 2.0f,
+                anchor->GetPositionX(), anchor->GetPositionY(), anchor->GetPositionZ() + 2.0f,
+                bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+            if (!NexusSurvivalPolicy::IsSafeEscape(z - bot->GetPositionZ(), fullPath, path.getPathLength(),
+                healingLOS, anchor ? bot->GetDistance(anchor) : 0.0f, nextDistance))
+                continue;
+            BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
+            BotMovement::ForceStopOwner(bot, MoveOwner::AutoDungeon);
+            if (BotMovement::MoveTo(bot, MoveOwner::Avoidance, x, y, z, false).IsValid())
+                return true;
+        }
+        return false;
+    }
+
     // Does any effect of `spellInfo` actually threaten anyone besides the caster -- the same
     // point-blank/frontal-AoE target-type check the reactive live-cast path already applies, just
     // usable against a spell id we merely know about (Boss Knowledge Layer) rather than one the
@@ -420,6 +527,8 @@ bool BotAvoidance::TryAvoidGroundHazards(Player* bot)
     // poly lookup and falls back to a straight-line "shortcut" through walls/floors.
     float safeZ = bot->GetPositionZ();
 
+    if (auto nexus = TryNexusHazardEscape(bot, hit.x, hit.y, escapeDist))
+        return *nexus;
     return BotMovement::MoveTo(bot, MoveOwner::Avoidance, safeX, safeY, safeZ);
 }
 
@@ -449,6 +558,8 @@ bool BotAvoidance::TryAvoidBossTelegraphedAttacks(Player* bot, Unit* target)
 
         float retreatX = boss->GetPositionX() + (dx / dist) * 16.0f;
         float retreatY = boss->GetPositionY() + (dy / dist) * 16.0f;
+        if (auto nexus = TryNexusHazardEscape(bot, boss->GetPositionX(), boss->GetPositionY(), 16.0f))
+            return *nexus;
         if (BotMovement::MoveTo(bot, MoveOwner::Avoidance, retreatX, retreatY, boss->GetPositionZ()))
             return true;
     }
@@ -494,6 +605,8 @@ bool BotAvoidance::TryAvoidBossTelegraphedAttacks(Player* bot, Unit* target)
 
                 float retreatX = boss->GetPositionX() + (dx / dist) * 16.0f;
                 float retreatY = boss->GetPositionY() + (dy / dist) * 16.0f;
+                if (auto nexus = TryNexusHazardEscape(bot, boss->GetPositionX(), boss->GetPositionY(), 16.0f))
+                    return *nexus;
                 // boss->GetPositionZ() is only a seed value; MoveTo re-grounds it
                 // against the real terrain 16yd away, which is routinely a different
                 // floor height in raid/dungeon rooms (stairs, pillars, pits).
@@ -508,16 +621,192 @@ bool BotAvoidance::TryAvoidBossTelegraphedAttacks(Player* bot, Unit* target)
     }
 
     // 2. Frontal Cleave Avoidance: Non-tanks must NEVER stand in front of a boss
-    if (boss->GetVictim() != bot)
+    if (ShouldAvoidFrontal(bot, boss))
     {
         if (boss->HasInArc(static_cast<float>(M_PI) * 0.5f, bot) && bot->GetDistance(boss) < 8.0f)
         {
             float behindAngle = boss->GetOrientation() + static_cast<float>(M_PI);
             float behindX = boss->GetPositionX() + 3.5f * std::cos(behindAngle);
             float behindY = boss->GetPositionY() + 3.5f * std::sin(behindAngle);
+            if (auto nexus = TryNexusHazardEscape(bot, boss->GetPositionX(), boss->GetPositionY(), 4.0f, behindAngle))
+                return *nexus;
             return BotMovement::MoveTo(bot, MoveOwner::Avoidance, behindX, behindY, boss->GetPositionZ());
         }
     }
 
+    return false;
+}
+
+namespace
+{
+bool TryAvoidNexusSurge(Player* bot)
+{
+    static std::unordered_map<ObjectGuid, ObjectGuid> avoiding;
+    auto areas = ActiveNexusSurges(bot);
+    bool exposed = false;
+    for (auto const& area : areas)
+    {
+        Creature* creature = area.caster;
+        float dx = bot->GetPositionX() - creature->GetPositionX();
+        float dy = bot->GetPositionY() - creature->GetPositionY();
+        if (NexusSurvivalPolicy::IsOutsideAreaCast(std::hypot(dx, dy), area.radius))
+            continue;
+        exposed = true;
+        if (BotMovement::IsExternallyControlled(bot) || bot->HasUnitState(UNIT_STATE_ROOT))
+            return false;
+        bot->InterruptNonMeleeSpells(false);
+        if (auto moved = TryNexusHazardEscape(bot, creature->GetPositionX(), creature->GetPositionY(),
+            area.radius + 4.0f); moved && *moved)
+        {
+            avoiding[bot->GetGUID()] = creature->GetGUID();
+            return true;
+        }
+    }
+    if (NexusSurvivalPolicy::MustHoldOutsideCast(!exposed && avoiding.count(bot->GetGUID()) != 0, !areas.empty(),
+        BotAI::GetRole(bot->GetGUID()) == BotRole::Healer))
+        return true;
+    avoiding.erase(bot->GetGUID());
+    return false;
+}
+}
+
+bool BotAvoidance::HasActiveNexusSurgeCast(Player* bot)
+{
+    return bot && bot->GetMapId() == 576 && bot->GetGroup()
+        && sBotMgr->IsAutoDungeonModeEnabled(bot->GetGroup()->GetLeaderGUID()) && !ActiveNexusSurges(bot).empty();
+}
+
+bool BotAvoidance::IsOutsideActiveNexusSurgeAreas(Player* bot)
+{
+    if (!bot || bot->GetMapId() != 576 || !bot->GetGroup()
+        || !sBotMgr->IsAutoDungeonModeEnabled(bot->GetGroup()->GetLeaderGUID()))
+        return false;
+    auto areas = ActiveNexusSurges(bot);
+    return !areas.empty() && std::all_of(areas.begin(), areas.end(), [bot](NexusSurgeArea const& area)
+        {
+            return NexusSurvivalPolicy::IsOutsideAreaCast(std::hypot(bot->GetPositionX() - area.caster->GetPositionX(),
+                bot->GetPositionY() - area.caster->GetPositionY()), area.radius);
+        });
+}
+
+bool BotAvoidance::TryHandleNexusMechanics(Player* bot)
+{
+    if (!bot || !bot->IsAlive() || !bot->FindMap() || bot->GetMapId() != 576 || !bot->GetGroup()
+        || !sBotMgr->IsAutoDungeonModeEnabled(bot->GetGroup()->GetLeaderGUID()))
+        return false;
+    if (TryAvoidNexusSurge(bot))
+        return true;
+    InstanceMap* map = bot->GetMap()->ToInstanceMap();
+    InstanceScript* instance = map ? map->GetInstanceScript() : nullptr;
+    if (!instance || instance->GetBossState(3) != IN_PROGRESS)
+        return false;
+
+    Player* critical = nullptr;
+    Player* healer = nullptr;
+    for (GroupReference const* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->GetSource(); member && member->IsAlive())
+        {
+            if (member->GetHealthPct() < 30.0f)
+                critical = member;
+            if (BotAI::GetRole(member->GetGUID()) == BotRole::Healer && bot->IsInMap(member))
+                healer = member;
+        }
+    Aura* cold = bot->GetAura(48095);
+    uint32 stacks = cold ? cold->GetStackAmount() : 0;
+    bool rooted = bot->HasUnitState(UNIT_STATE_ROOT);
+    bool casting = BotAI::CastGuard::IsCurrentlyCasting(bot);
+    SpellInfo const* current = sSpellMgr->GetSpellInfo(BotAI::CastGuard::CurrentSpellId(bot));
+    bool urgentHealing = BotAI::GetRole(bot->GetGUID()) == BotRole::Healer && critical;
+    Spell* activeSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    Unit* castTarget = activeSpell ? activeSpell->m_targets.GetUnitTarget() : nullptr;
+    bool emergency = urgentHealing && castTarget && castTarget->GetHealthPct() < 30.0f
+        && current && BotAI::IsUsableHealSpell(current);
+    auto action = NexusSurvivalPolicy::DecideCold(stacks, rooted, casting, emergency,
+        BotAI::CastGuard::CurrentSpellRemainingMs(bot));
+    if (action == NexusSurvivalPolicy::ColdAction::FinishHeal)
+        return true;
+    if (action == NexusSurvivalPolicy::ColdAction::DispelRoot && casting)
+    {
+        bot->InterruptNonMeleeSpells(false);
+        casting = false;
+    }
+
+    for (GroupReference const* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || !member->IsAlive() || !member->HasAura(50997) || !bot->IsInMap(member)
+            || !bot->IsWithinDistInMap(member, 40.0f) || !bot->IsWithinLOSInMap(member) || casting)
+            continue;
+        for (auto const& [id, learned] : bot->GetSpellMap())
+        {
+            if (!learned || learned->State == PLAYERSPELL_REMOVED || !learned->Active)
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(id);
+            if (!info || info->IsPassive())
+                continue;
+            bool dispelsMagic = false;
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (info->Effects[i].Effect == SPELL_EFFECT_DISPEL && info->Effects[i].MiscValue == DISPEL_MAGIC)
+                    dispelsMagic = true;
+            if (dispelsMagic && bot->CastSpell(member, id, false) == SPELL_CAST_OK)
+                return true;
+        }
+    }
+    if (BotMovement::IsExternallyControlled(bot) || rooted)
+        return false;
+    Creature* boss = bot->FindNearestCreature(26723, 150.0f, true);
+    auto moveSafely = [&](float x, float y)
+    {
+        float z = bot->GetPositionZ();
+        bot->UpdateAllowedPositionZ(x, y, z);
+        if (!std::isfinite(z) || std::fabs(z - bot->GetPositionZ()) > 2.0f || !bot->IsWithinLOS(x, y, z))
+            return false;
+        if (healer && healer != bot)
+        {
+            float distance = std::hypot(x - healer->GetPositionX(), y - healer->GetPositionY());
+            if ((distance > 35.0f && distance > bot->GetDistance(healer))
+                || !bot->GetMap()->isInLineOfSight(x, y, z + 2.0f, healer->GetPositionX(),
+                    healer->GetPositionY(), healer->GetPositionZ() + 2.0f, bot->GetPhaseMask(),
+                    LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
+                return false;
+        }
+        PathGenerator path(bot);
+        if (!path.CalculatePath(x, y, z, false)
+            || path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_NOT_USING_PATH | PATHFIND_INCOMPLETE)
+            || path.getPathLength() > 40.0f)
+            return false;
+        BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
+        BotMovement::ForceStopOwner(bot, MoveOwner::AutoDungeon);
+        return BotMovement::MoveTo(bot, MoveOwner::Avoidance, x, y, z, false).IsValid();
+    };
+    if (action == NexusSurvivalPolicy::ColdAction::Move)
+    {
+        if (casting)
+            bot->InterruptNonMeleeSpells(false);
+        float angle = boss ? std::atan2(bot->GetPositionY() - boss->GetPositionY(),
+            bot->GetPositionX() - boss->GetPositionX()) : bot->GetOrientation();
+        for (float offset : { float(M_PI) * 0.5f, -float(M_PI) * 0.5f, 0.0f, float(M_PI) })
+            if (moveSafely(bot->GetPositionX() + 2.0f * std::cos(angle + offset),
+                bot->GetPositionY() + 2.0f * std::sin(angle + offset)))
+                return true;
+        return false;
+    }
+    if (!boss || boss->GetVictim() == bot || BotAI::GetRole(bot->GetGUID()) == BotRole::Tank || casting
+        || (urgentHealing && critical->IsWithinDistInMap(bot, 40.0f)))
+        return false;
+    float relative = std::remainder(std::atan2(bot->GetPositionY() - boss->GetPositionY(),
+        bot->GetPositionX() - boss->GetPositionX()) - boss->GetOrientation(), 2.0f * float(M_PI));
+    if (NexusSurvivalPolicy::IsFlank(relative))
+        return false;
+    float side = relative < 0.0f ? -1.0f : 1.0f;
+    float range = BotAI::GetRole(bot->GetGUID()) == BotRole::Healer ? 24.0f
+        : std::max(5.0f, bot->GetMeleeRange(boss) - 1.5f);
+    for (float direction : { side, -side })
+    {
+        float angle = boss->GetOrientation() + direction * float(M_PI) * 0.5f;
+        if (moveSafely(boss->GetPositionX() + range * std::cos(angle),
+            boss->GetPositionY() + range * std::sin(angle)))
+            return true;
+    }
     return false;
 }

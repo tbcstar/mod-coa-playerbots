@@ -33,6 +33,16 @@ public:
     // Returns true if bot reacted to boss cleave / point-blank AoE (live, or -- via
     // BotBossKnowledge -- a known upcoming HP-triggered one) and repositioned
     static bool TryAvoidBossTelegraphedAttacks(Player* bot, Unit* target);
+
+    // Nexus (map 576) base mechanics: Mana Surge area casts, cold-stack movement/dispel and
+    // flank positioning for auto-dungeon groups.  Returns true when it owns the bot this tick.
+    static bool TryHandleNexusMechanics(Player* bot);
+
+    // True while a notable Mana Surge caster is winding up an area cast around the bot.
+    static bool HasActiveNexusSurgeCast(Player* bot);
+
+    // True when every active Mana Surge area around the bot is comfortably out of reach.
+    static bool IsOutsideActiveNexusSurgeAreas(Player* bot);
 };
 
 #endif
