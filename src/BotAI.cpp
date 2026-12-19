@@ -112,6 +112,7 @@
 #include "BotWorldBehavior.h"
 #include "BotZoneProgression.h"
 #include "BotSpawnRandom.h"
+#include "AscensionDungeonRelease.h"
 #include "DeathReleasePolicy.h"
 #include "WorldBrain.h"
 #include "WorldParties.h"
@@ -6223,6 +6224,7 @@ namespace
         BotDeathPolicy::Inputs in;
         in.groupedWithRealPlayer = HasRealPartyMember(bot);
         in.partyAllDead = PartyAllDead(bot);
+        in.releasesToDungeonStart = CoADungeonReleaseRevivesAtStart(bot);
         in.deadForMs = state.deathHoldMs;
         in.releaseTimeoutSec = CorpseHoldTimeoutSec();
         in.explicitRelease = BotAI::ConsumeExplicitCorpseRelease(bot->GetGUID());

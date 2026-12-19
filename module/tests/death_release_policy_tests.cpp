@@ -98,6 +98,32 @@ int main()
         Check(!BotDeathPolicy::ShouldHoldCorpse(in), "a wipe releases immediately, even before the timeout");
     }
 
+    // 9. A dungeon where releasing the spirit revives the bot at the instance start: holding the
+    //    corpse would only delay the revive that is already one release away.
+    {
+        Inputs in = Grouped();
+        in.releasesToDungeonStart = true;
+        in.deadForMs = 0;
+        Check(!BotDeathPolicy::ShouldHoldCorpse(in), "a dungeon release revives the bot instead of holding");
+    }
+
+    // 10. The dungeon revive still applies with a 0 timeout.
+    {
+        Inputs in = Grouped();
+        in.releasesToDungeonStart = true;
+        in.releaseTimeoutSec = 0;
+        in.deadForMs = 24ull * 60 * 60 * 1000;
+        Check(!BotDeathPolicy::ShouldHoldCorpse(in), "a dungeon release wins over a 0 timeout");
+    }
+
+    // 11. Outside such a dungeon (open world, raids) the corpse hold is unchanged.
+    {
+        Inputs in = Grouped();
+        in.releasesToDungeonStart = false;
+        in.deadForMs = 1000;
+        Check(BotDeathPolicy::ShouldHoldCorpse(in), "a graveyard release still holds the corpse for the party");
+    }
+
     std::printf(failures ? "\nFAILED (%d)\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }

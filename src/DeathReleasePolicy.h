@@ -7,8 +7,10 @@
  * expected to lie there and wait for a resurrection, the way a player does.
  *
  * Self-release therefore only happens when nothing is left to wait for: no party at all, a party
- * that is entirely dead (nobody can resurrect it), an explicit operator command, or a safety timeout
- * for the case where the party survives but never casts the resurrection (0 means wait forever).
+ * that is entirely dead (nobody can resurrect it), an explicit operator command, a dungeon where
+ * releasing the spirit revives the bot at the instance start (holding the corpse would only delay
+ * that revive), or a safety timeout for the case where the party survives but never casts the
+ * resurrection (0 means wait forever).
  */
 
 #ifndef MOD_COA_PLAYERBOTS_DEATH_RELEASE_POLICY_H
@@ -25,12 +27,15 @@ namespace BotDeathPolicy
         std::uint64_t deadForMs = 0;        // how long it has been dead (or a ghost) already
         std::uint32_t releaseTimeoutSec = 300; // 0 = never release on its own
         bool explicitRelease = false;       // an operator command asked for it
+        bool releasesToDungeonStart = false; // releasing revives the bot at the instance start
     };
 
     // True when the bot must keep lying there instead of releasing.
     inline bool ShouldHoldCorpse(Inputs const& in)
     {
         if (in.explicitRelease)
+            return false;
+        if (in.releasesToDungeonStart)
             return false;
         if (!in.groupedWithRealPlayer)
             return false;
