@@ -39,6 +39,7 @@
 #include "dungeon/DcRezParty.h"
 #include "dungeon/DcSmartRestDecision.h"
 #include "dungeon/DcSmartRestParty.h"
+#include "dungeon/DcWaitAtBossDecision.h"
 #include "dungeon/DungeonRoster.h"
 #include "dungeon/DungeonRuntime.h"
 #include "BotSpecStats.h"
@@ -2466,6 +2467,8 @@ bool RunToTankIfTargeted(Player* bot)
 // bosses near a decision boundary and wedge the tank between competing routes. Released the
 // instant the committed boss stops being a candidate (cleared, or no longer present).
 std::unordered_map<ObjectGuid, uint64> _autoDungeonCommittedBoss;
+// Dungeon Clear style Wait at Boss: the last boss each group leader paused at, so a boss is only waited for once.
+std::unordered_map<ObjectGuid, ObjectGuid> _autoDungeonWaitedBoss;
 // The last reason TryAutoPullInInstance gave for a tank (for the training probe, which reads it without waiting for a log line).
 std::unordered_map<ObjectGuid, std::string> _autoDungeonLastNote;
 
@@ -2819,6 +2822,29 @@ void TryAutoPullInInstance(Player* bot)
             tankRuntime.lastLoggedPullReason = "Ready";
             LOG_DEBUG(BotAI::BotDebugLog::LoggerName(bot->GetGUID()), "PullAI: tank='{}' spec={} TankReady=true HealerReady=true PullReady=true target='{}'",
                 bot->GetName(), activeSpec, target->GetName());
+        }
+
+        if (sConfigMgr->GetOption<bool>("CoaBots.Dungeon.WaitAtBoss", false) && target->GetTypeId() == TYPEID_UNIT)
+        {
+            Creature const* waitedBoss = target->ToCreature();
+            ObjectGuid& lastWaited = _autoDungeonWaitedBoss[leader->GetGUID()];
+            DcWaitAtBossDecision::Inputs in;
+            in.enabled = true;
+            in.nextIsBoss = waitedBoss && (waitedBoss->IsDungeonBoss() || waitedBoss->isWorldBoss());
+            in.paused = false;
+            in.inCombat = bot->IsInCombat();
+            in.bossGuid = target->GetGUID().GetRawValue();
+            in.lastWaitedGuid = lastWaited.GetRawValue();
+            DcWaitAtBossDecision::Result const verdict = DcWaitAtBossDecision::Decide(in);
+            if (verdict.shouldAutoPause)
+            {
+                lastWaited = target->GetGUID();
+                sBotMgr->SetAutoDungeonMode(leader->GetGUID(), false);
+                LOG_INFO("module.coa-playerbots", "AutoDungeon: tank '{}' waits at boss '{}' before pulling (resume with .botcmd autodungeon on).",
+                    bot->GetName(), target->GetName());
+                note(("waiting at boss " + target->GetName()).c_str());
+                return;
+            }
         }
 
         // Administrative release: tank ready to pull, clear pathing movement

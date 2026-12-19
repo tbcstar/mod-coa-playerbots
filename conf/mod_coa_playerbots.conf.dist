@@ -909,6 +909,10 @@ CoaBots.Dungeon.SmartRest.HpTriggerPct = 50
 CoaBots.Dungeon.SmartRest.DpsManaTriggerPct = 10
 CoaBots.Dungeon.SmartRest.HealerManaTriggerPct = 40
 
+# Wait at Boss (Dungeon Clear style): before the tank pulls a dungeon boss for the first time, it turns auto-dungeon
+# mode off and waits for the player to resume it (.botcmd autodungeon on). Each boss pauses once. Default 0 (off).
+CoaBots.Dungeon.WaitAtBoss = 0
+
 ###################################################################################################
 # 调试 / 基准测试（可选，可留空）
 #
