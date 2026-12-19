@@ -314,6 +314,7 @@ struct BotAIState
     // has something to check -- by the time a tick sees GetVictim()==null, the fight is already
     // over and there's no other way to ask "what was I just fighting."
     ObjectGuid lastCombatTargetGuid;
+    ObjectGuid fieldRetreatTargetGuid;
 
     // Focus fire (see BotFocusFire.h): the group target this bot is on, and when it took it --
     // used for the minimum dwell before a voluntary switch to another target. Player report:
@@ -2371,7 +2372,7 @@ bool RunToTankIfTargeted(Player* bot)
     bool targeted = false;
     for (Unit* attacker : bot->getAttackers())
     {
-        if (attacker && attacker->IsAlive() && attacker->GetTypeId() == TYPEID_UNIT && attacker->GetVictim() == bot)
+        if (attacker && attacker->IsAlive() && attacker->IsCreature() && attacker->GetVictim() == bot)
         {
             targeted = true;
             break;
@@ -5213,9 +5214,10 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
     if (!target || !target->IsAlive() || !bot->IsValidAttackTarget(target))
     {
         MoveOwner activeOwner = BotMovement::CurrentOwner(bot);
-        if (activeOwner == MoveOwner::Combat
+        if (!state.fieldRetreatTargetGuid.IsEmpty() || activeOwner == MoveOwner::Combat
             || (activeOwner == MoveOwner::None && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE))
             BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
+        state.fieldRetreatTargetGuid.Clear();
         if (activeOwner == MoveOwner::Avoidance && !state.flee.fleeing)
             BotMovement::ForceStopOwner(bot, MoveOwner::Avoidance);
 
@@ -5531,6 +5533,10 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
     // A null-client bot must issue the same pet attack command a player would.
     // Native passive pets intentionally ignore owner attacks without this command.
     // Preserve an explicit pet Stay command and any existing living pet target.
+    if (bot->GetVictim() == target && preferredDist > MELEE_ENGAGE_RANGE
+        && bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+        bot->Attack(target, false);
+
     if (Pet* pet = bot->GetPet())
         if (pet->IsAlive() && pet->IsInWorld() && pet->IsAIEnabled &&
             pet->GetOwnerGUID() == bot->GetGUID() && pet->GetMap() == bot->GetMap() &&
@@ -5551,22 +5557,33 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
         }
         else
         {
+            bool const autonomousFieldCombat = !groupedFollower && target->IsCreature()
+                && !target->IsControlledByPlayer() && !bot->GetMap()->Instanceable();
+            bool const fieldRetreatUsed = autonomousFieldCombat && state.fieldRetreatTargetGuid == target->GetGUID();
             // This core's ChaseMovementGenerator::PositionOkay only enforces a maximum
             // distance. ChaseRange alone cannot retreat a ranged bot out of its dead zone.
             // Leave hysteresis below the chase stopping band: collision-distance rounding
             // can otherwise leave the bot just below 70% forever, skipping every action.
-            if (distance < preferredDist * 0.6f)
+            if (!fieldRetreatUsed && distance < preferredDist * 0.6f)
             {
                 float x, y, z;
                 target->GetNearPoint(bot, x, y, z, 0.0f, preferredDist, target->GetAngle(bot));
                 // Finish repositioning before a stationary filler stops the move -- but only if a move was issued: a refused one (no path to the
                 // point, another movement owner) used to end the tick here every tick and a bot cornered in a dead end never cast again.
                 if (BotMovement::MoveTo(bot, MoveOwner::Combat, x, y, z).IsValid())
+                {
+                    if (autonomousFieldCombat)
+                        state.fieldRetreatTargetGuid = target->GetGUID();
                     return;
+                }
             }
             // A comfortable band, not a razor-thin one -- retreats once the enemy closes past
             // ~70% of preferredDist, holds anywhere between that and preferredDist itself.
-            BotMovement::Chase(bot, MoveOwner::Combat, target, ChaseRange(preferredDist * 0.7f, preferredDist));
+            bool const fieldRetreatActive = fieldRetreatUsed && bot->isMoving()
+                && BotMovement::CurrentOwner(bot) == MoveOwner::Combat && BotMovement::CurrentMode(bot) == MoveMode::Point;
+            if (!fieldRetreatActive)
+                BotMovement::Chase(bot, MoveOwner::Combat, target,
+                    ChaseRange(fieldRetreatUsed ? 0.0f : preferredDist * 0.7f, preferredDist));
         }
     }
     else
@@ -6369,6 +6386,7 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
     // re-evaluates the area once the bot is back on its feet.
     WorldBrain::OnDeath(bot);
     state.wasDead = true;
+    state.fieldRetreatTargetGuid.Clear();
 
     if ((IsNexusAutoGroup(bot) || BotAI::IsNexusRecoveryPending(bot)) && HasActiveNexusCombat(bot))
     {
