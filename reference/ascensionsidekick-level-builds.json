@@ -748,22 +748,10 @@
     "rank": 1
    },
    {
-    "level": 29,
-    "tree": 1,
-    "entry": 29800,
-    "rank": 2
-   },
-   {
     "level": 30,
     "tree": 0,
     "entry": 34279,
     "rank": 1
-   },
-   {
-    "level": 31,
-    "tree": 1,
-    "entry": 29800,
-    "rank": 3
    },
    {
     "level": 32,
@@ -12614,12 +12602,6 @@
     "rank": 2
    },
    {
-    "level": 19,
-    "tree": 1,
-    "entry": 33863,
-    "rank": 2
-   },
-   {
     "level": 20,
     "tree": 0,
     "entry": 9927,
@@ -15907,12 +15889,6 @@
     "level": 48,
     "tree": 0,
     "entry": 7397,
-    "rank": 1
-   },
-   {
-    "level": 49,
-    "tree": 1,
-    "entry": 7051,
     "rank": 1
    },
    {
