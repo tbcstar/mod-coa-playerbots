@@ -36,6 +36,7 @@
 #include "BotPlayerTarget.h"
 #include "pvp/PvpCheckPacer.h"
 #include "dungeon/DcNeverTargetRegistry.h"
+#include "dungeon/DcRezParty.h"
 #include "dungeon/DungeonRoster.h"
 #include "dungeon/DungeonRuntime.h"
 #include "BotSpecStats.h"
@@ -7313,6 +7314,8 @@ void Update(Player* bot, uint32 diff)
         state.role = GetRoleForClassSpec(bot->getClass(), activeSpec);
     }
 
+    if (DcRezParty::TryAct(bot))
+        return;
     if (TryNexusResurrection(bot))
         return;
     if (BotAvoidance::TryHandleNexusMechanics(bot))
