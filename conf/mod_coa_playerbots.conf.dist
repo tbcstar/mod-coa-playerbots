@@ -893,6 +893,22 @@ CoaBots.Navigation.ReuseValidatedPath = 1
 
 CoaBots.Dungeon.UseRoster = 0
 
+# Smart Rest (Dungeon Clear style): one low, role-based trigger starts a party-wide rest and the high release bar
+# ends it, instead of resting every time anyone dips below the same value. Auto-dungeon mode only.
+#
+#    CoaBots.Dungeon.SmartRest                    enable the latch (default 1)
+#    CoaBots.Dungeon.SmartRest.HpTriggerPct       any member below this % health enters the rest (default 50)
+#    CoaBots.Dungeon.SmartRest.DpsManaTriggerPct  damage/tank mana users below this % mana enter the rest (default 10)
+#    CoaBots.Dungeon.SmartRest.HealerManaTriggerPct  healers below this % mana enter the rest (default 40)
+#
+# A rest ends when every living member is at 99.5% health and 90% mana; it times out after 180 s and stays
+# disarmed for 30 s; a boss about to be pulled tops every mana user up to the mana bar first.
+
+CoaBots.Dungeon.SmartRest = 1
+CoaBots.Dungeon.SmartRest.HpTriggerPct = 50
+CoaBots.Dungeon.SmartRest.DpsManaTriggerPct = 10
+CoaBots.Dungeon.SmartRest.HealerManaTriggerPct = 40
+
 ###################################################################################################
 # 调试 / 基准测试（可选，可留空）
 #

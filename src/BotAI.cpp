@@ -37,6 +37,8 @@
 #include "pvp/PvpCheckPacer.h"
 #include "dungeon/DcNeverTargetRegistry.h"
 #include "dungeon/DcRezParty.h"
+#include "dungeon/DcSmartRestDecision.h"
+#include "dungeon/DcSmartRestParty.h"
 #include "dungeon/DungeonRoster.h"
 #include "dungeon/DungeonRuntime.h"
 #include "BotSpecStats.h"
@@ -2029,6 +2031,22 @@ bool TryProcessPendingLoot(Player* bot, uint32 /*diff*/, BotAIState& state)
     return false;
 }
 
+// The boss-pull top-off entry of Smart Rest: the nearest hostile the pull scan would take is a dungeon or world boss.
+bool AutoDungeonBossPullPending(Player* tank)
+{
+    if (!tank || !tank->GetMap() || !tank->GetMap()->IsDungeon())
+        return false;
+    float const range = GrindSearchRadius();
+    Unit* target = nullptr;
+    GrindHostileUnitCheck check(tank, range, 255);
+    Acore::UnitLastSearcher<GrindHostileUnitCheck> searcher(tank, target, check);
+    Cell::VisitObjects(tank, searcher, range);
+    if (!target || target->GetTypeId() != TYPEID_UNIT)
+        return false;
+    Creature* creature = target->ToCreature();
+    return creature && (creature->IsDungeonBoss() || creature->isWorldBoss());
+}
+
 // Out-of-combat rest behavior: sits and consumes food/drink when HP or mana are depleted between pulls
 bool TryRestIfNeeded(Player* bot, uint32 diff, BotRole role, BotAIState& state)
 {
@@ -2052,6 +2070,7 @@ bool TryRestIfNeeded(Player* bot, uint32 diff, BotRole role, BotAIState& state)
         return false;
     }
 
+    bool autoDungeon = false;
     if (Group* group = bot->GetGroup())
     {
         for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
@@ -2073,7 +2092,7 @@ bool TryRestIfNeeded(Player* bot, uint32 diff, BotRole role, BotAIState& state)
         // In an auto-dungeon the group follows the tank, not the player leader, who may be anywhere; the tank waits for the bots to recover, so they
         // have to be able to sit and drink wherever they stand.
         Map* restMap = bot->GetMap();
-        bool const autoDungeon = restMap && (restMap->IsDungeon() || restMap->IsRaid()) && sBotMgr->IsAutoDungeonModeEnabled(group->GetLeaderGUID());
+        autoDungeon = restMap && (restMap->IsDungeon() || restMap->IsRaid()) && sBotMgr->IsAutoDungeonModeEnabled(group->GetLeaderGUID());
         if (Player* leader = autoDungeon ? nullptr : ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
         {
             if (leader->IsMounted() || bot->GetDistance(leader) > 35.0f)
@@ -2126,6 +2145,53 @@ bool TryRestIfNeeded(Player* bot, uint32 diff, BotRole role, BotAIState& state)
             endHpPct = std::max(endHpPct, 95.0f);
             endManaPct = std::max(endManaPct, 80.0f);
         }
+    }
+
+    // Dungeon Clear Smart Rest: a low, role-based trigger latches a party-wide rest; the high release bar (full
+    // health, 90% mana; all members at the same bar) ends it, a 180 s timeout pushes on and a 30 s cooldown
+    // stops a latching member from flapping the party, and an imminent boss pull tops everyone up to the mana bar.
+    if (autoDungeon && DcSmartRestParty::Enabled())
+    {
+        bool const bossPull = role == BotRole::Tank && AutoDungeonBossPullPending(bot);
+        bool const latched = DcSmartRestParty::Update(bot, getMSTime(), bossPull);
+        bool const recoveryRest = !latched && state.recoverAfterDeath;
+
+        if (!latched && !recoveryRest)
+        {
+            if (state.isResting)
+            {
+                bot->SetStandState(UNIT_STAND_STATE_STAND);
+                BotEconomy::StopRestAuras(bot);
+                state.isResting = false;
+            }
+            return false;
+        }
+
+        float const smartEndHpPct = recoveryRest ? 95.0f : DcSmartRestDecision::kReleasePct;
+        float const smartEndManaPct = recoveryRest ? 80.0f : DcSmartRestDecision::kManaReleasePct;
+        bool const recoveryDone = state.isResting && hpPct >= smartEndHpPct && (!usesMana || manaPct >= smartEndManaPct);
+        if (recoveryRest && recoveryDone)
+        {
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+            BotEconomy::StopRestAuras(bot);
+            state.isResting = false;
+            state.recoverAfterDeath = false;
+            return false;
+        }
+
+        if (!state.isResting)
+        {
+            BotMovement::ForceStopOwner(bot, MoveOwner::Travel);
+            BotMovement::ForceStopOwner(bot, MoveOwner::AutoDungeon);
+            bot->SetStandState(UNIT_STAND_STATE_SIT);
+            state.isResting = true;
+        }
+
+        if (hpPct < smartEndHpPct && !BotEconomy::HasRestAura(bot, true))
+            BotEconomy::StartRestAura(bot, true);
+        if (usesMana && manaPct < smartEndManaPct && !BotEconomy::HasRestAura(bot, false))
+            BotEconomy::StartRestAura(bot, false);
+        return true;
     }
 
     // In an auto-dungeon the tank holds the pull until everybody is above AutoDungeonWaitReason's limits (health 70% to start waiting and 90% to go on,
@@ -2290,6 +2356,7 @@ std::string AutoDungeonWaitReason(Player* tank, Group* group)
     float const farLimit = st.waiting ? 25.0f : 35.0f;
     float const manaLimit = st.waiting ? 80.0f : 60.0f;
     float const hpLimit = st.waiting ? 90.0f : 70.0f;
+    bool const smartRest = DcSmartRestParty::Enabled();
 
     std::string reason;
     Player* straggler = nullptr;
@@ -2306,10 +2373,10 @@ std::string AutoDungeonWaitReason(Player* tank, Group* group)
             reason = member->GetName() + " is too far behind";
             straggler = member;
         }
-        else if (member->getPowerType() == POWER_MANA && member->GetMaxPower(POWER_MANA) > 0 &&
+        else if (!smartRest && member->getPowerType() == POWER_MANA && member->GetMaxPower(POWER_MANA) > 0 &&
                  member->GetPower(POWER_MANA) * 100.0f / member->GetMaxPower(POWER_MANA) < manaLimit)
             reason = member->GetName() + " is low on mana";
-        else if (member->GetHealthPct() < hpLimit)
+        else if (!smartRest && member->GetHealthPct() < hpLimit)
             reason = member->GetName() + " is hurt";
     }
 
