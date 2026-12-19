@@ -118,6 +118,10 @@ namespace BotAI
     // repeated spawn/despawn cycles.
     void Forget(ObjectGuid botGuid);
 
+    void NoteNexusDeath(Player* bot);
+    uint32 GetNexusWipes(Player* bot);
+    bool IsNexusRecoveryPending(Player* bot);
+
     // Manually assigns (or reassigns) a bot's role, overriding auto-detection.
     void SetRole(ObjectGuid botGuid, BotRole role);
 

@@ -114,6 +114,7 @@
 #include "BotSpawnRandom.h"
 #include "AscensionDungeonRelease.h"
 #include "DeathReleasePolicy.h"
+#include "NexusSurvivalPolicy.h"
 #include "WorldBrain.h"
 #include "WorldParties.h"
 #include "encounters/WorldEncounterDirector.h"
@@ -6235,6 +6236,116 @@ namespace
         in.explicitRelease = BotAI::ConsumeExplicitCorpseRelease(bot->GetGUID());
         return BotDeathPolicy::ShouldHoldCorpse(in);
     }
+
+    std::mutex nexusRecoveryMutex;
+    std::unordered_set<ObjectGuid> nexusRecoveryPending;
+    std::unordered_map<ObjectGuid, uint32> nexusWipes;
+    std::unordered_set<ObjectGuid> nexusWipeNoted;
+
+    bool IsNexusAutoGroup(Player* bot)
+    {
+        return bot && bot->FindMap() && bot->GetMapId() == 576 && bot->GetGroup()
+            && sBotMgr->IsAutoDungeonModeEnabled(bot->GetGroup()->GetLeaderGUID());
+    }
+
+    bool HasActiveNexusCombat(Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld())
+                continue;
+            if (member->IsInCombat() || !member->getAttackers().empty()
+                || (member->GetPet() && member->GetPet()->IsInCombat()))
+                return true;
+            Map* map = member->FindMap();
+            InstanceMap* dungeon = map && map->GetId() == 576 ? map->ToInstanceMap() : nullptr;
+            if (InstanceScript* instance = dungeon ? dungeon->GetInstanceScript() : nullptr)
+                for (uint32 index = 0; index < 4; ++index)
+                    if (instance->GetBossState(index) == IN_PROGRESS)
+                        return true;
+        }
+        return false;
+    }
+
+    SpellInfo const* NexusResurrectionSpell(Player* bot)
+    {
+        SpellInfo const* best = nullptr;
+        for (auto const& [id, learned] : bot->GetSpellMap())
+        {
+            if (!learned || learned->State == PLAYERSPELL_REMOVED || !learned->Active)
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(id);
+            if (!info || info->IsPassive() || !info->IsPositive()
+                || (!info->HasEffect(SPELL_EFFECT_RESURRECT) && !info->HasEffect(SPELL_EFFECT_RESURRECT_NEW))
+                || !(info->GetExplicitTargetMask() & (TARGET_FLAG_UNIT_MASK | TARGET_FLAG_CORPSE_MASK)))
+                continue;
+            if (!best || info->SpellLevel > best->SpellLevel)
+                best = info;
+        }
+        return best;
+    }
+
+    bool NexusHasResurrector(Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource(); member && member != bot && member->IsAlive()
+                && member->IsInWorld() && bot->IsInMap(member) && NexusResurrectionSpell(member))
+                return true;
+        return false;
+    }
+
+    bool TryNexusResurrection(Player* bot)
+    {
+        if (!IsNexusAutoGroup(bot) || HasActiveNexusCombat(bot) || bot->IsNonMeleeSpellCast(false, false, true))
+            return false;
+        SpellInfo const* info = NexusResurrectionSpell(bot);
+        if (!info)
+            return false;
+        for (GroupReference const* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == bot || member->IsAlive() || !member->IsInWorld() || !bot->IsInMap(member)
+                || member->HasPlayerFlag(PLAYER_FLAGS_GHOST) || member->isResurrectRequested())
+                continue;
+            float range = info->GetMaxRange(true, bot);
+            bool lineOfSight = bot->IsWithinLOSInMap(member);
+            if (bot->GetDistance(member) > range || !lineOfSight)
+            {
+                BotMovement::ForceStopOwner(bot, MoveOwner::Travel);
+                BotMovement::Navigate(bot, MoveOwner::Combat, member->GetGUID().GetRawValue(),
+                    member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(),
+                    lineOfSight ? std::max(3.0f, range * 0.5f) : 0.5f, nullptr, false);
+                return true;
+            }
+            BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
+            BotMovement::ForceStopOwner(bot, MoveOwner::Travel);
+            if (bot->CastSpell(member, info->Id, false) == SPELL_CAST_OK)
+            {
+                LOG_INFO("module.coa-playerbots", "NEXUS_RESURRECT caster={} target={} spell={}",
+                    bot->GetGUID().GetCounter(), member->GetGUID().GetCounter(), info->Id);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void ClearNexusRecovery(Player* bot, uint32 spellId)
+    {
+        bool active = HasActiveNexusCombat(bot);
+        std::lock_guard lock(nexusRecoveryMutex);
+        if (!active && bot->GetGroup())
+            nexusWipeNoted.erase(bot->GetGroup()->GetGUID());
+        if (nexusRecoveryPending.erase(bot->GetGUID()))
+            LOG_INFO("module.coa-playerbots", "NEXUS_RECOVERY guid={} spell={} combat={}",
+                bot->GetGUID().GetCounter(), spellId, uint32(active));
+    }
 }
 
 // Called every tick a bot is dead, instead of the normal role update -- see BotAI::Update.
@@ -6259,6 +6370,19 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
     WorldBrain::OnDeath(bot);
     state.wasDead = true;
 
+    if ((IsNexusAutoGroup(bot) || BotAI::IsNexusRecoveryPending(bot)) && HasActiveNexusCombat(bot))
+    {
+        uint32 spellId = bot->GetResurrectRequestSpellId();
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (bot->isResurrectRequested()
+            && NexusSurvivalPolicy::CanAcceptResurrection(true, spellId, info && info->CanBeUsedInCombat()))
+        {
+            bot->ResurectUsingRequestData();
+            ClearNexusRecovery(bot, spellId);
+        }
+        return;
+    }
+
     if (bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
     {
         state.awaitingRezGrace = false;
@@ -6276,6 +6400,8 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
         // accept spirit resurrection instead of being permanently stuck.
         if (state.ghostDurationMs > GHOST_FAILSAFE_MS)
         {
+            if (IsNexusAutoGroup(bot))
+                return;
             bot->ResurrectPlayer(0.5f, false);
             bot->SpawnCorpseBones();
             state.ghostDurationMs = 0;
@@ -6449,6 +6575,8 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
         if (time_t(corpse->GetGhostTime() + bot->GetCorpseReclaimDelay(corpse->GetType() == CORPSE_RESURRECTABLE_PVP)) >
             GameTime::GetGameTime().count())
         {
+            if (IsNexusAutoGroup(bot))
+                return;
             bot->ResurrectPlayer(0.5f, false);
             bot->SpawnCorpseBones();
             state.ghostDurationMs = 0;
@@ -6499,6 +6627,9 @@ void UpdateDeathHandling(Player* bot, uint32 diff, BotAIState& state)
         // already parks it (released at the graveyard or standing over the corpse); re-checked
         // every tick until either combat ends or the request expires on its own.
     }
+
+    if (IsNexusAutoGroup(bot) && NexusHasResurrector(bot))
+        return;
 
     // Stuck-release watchdog: only counts once a release has actually failed (see the end of this
     // function), so a normal death still gets its full resurrect grace period.
@@ -6886,6 +7017,38 @@ void UpdateNexusAvoidanceDefense(Player* bot, uint32 diff, BotAIState& state)
     BotAI::CombatUtility::Execute(bot, context, diff, state.nextCastAllowedMs);
 }
 
+void NoteNexusDeath(Player* bot)
+{
+    if (!bot || !bot->FindMap() || bot->GetMapId() != 576 || !bot->GetGroup())
+        return;
+    Group* group = bot->GetGroup();
+    std::lock_guard lock(nexusRecoveryMutex);
+    nexusRecoveryPending.insert(bot->GetGUID());
+    bool allUnavailable = true;
+    for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->GetSource(); member && member->IsAlive()
+            && !nexusRecoveryPending.count(member->GetGUID()))
+            allUnavailable = false;
+    if (allUnavailable && nexusWipeNoted.insert(group->GetGUID()).second)
+    {
+        ++nexusWipes[group->GetGUID()];
+        LOG_INFO("module.coa-playerbots", "NEXUS_WIPE leader={} instance={}",
+            group->GetLeaderGUID().GetCounter(), bot->GetInstanceId());
+    }
+}
+
+uint32 GetNexusWipes(Player* bot)
+{
+    std::lock_guard lock(nexusRecoveryMutex);
+    return bot && bot->GetGroup() ? nexusWipes[bot->GetGroup()->GetGUID()] : 0;
+}
+
+bool IsNexusRecoveryPending(Player* bot)
+{
+    std::lock_guard lock(nexusRecoveryMutex);
+    return bot && nexusRecoveryPending.count(bot->GetGUID()) != 0;
+}
+
 void Update(Player* bot, uint32 diff)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::AI);
@@ -7017,6 +7180,18 @@ void Update(Player* bot, uint32 diff)
         UpdateDeathHandling(bot, diff, state);
         return;
     }
+    if (IsNexusRecoveryPending(bot))
+    {
+        if (HasActiveNexusCombat(bot))
+        {
+            bot->AttackStop();
+            BotMovement::ForceStopOwner(bot, MoveOwner::Combat);
+            BotMovement::ForceStopOwner(bot, MoveOwner::AutoDungeon);
+            BotMovement::ForceStopOwner(bot, MoveOwner::Travel);
+            return;
+        }
+        ClearNexusRecovery(bot, 0);
+    }
     state.ghostDurationMs = 0;
     state.ghostMoveFailMs = 0;
     state.ghostProgressAnchor = false;
@@ -7120,6 +7295,8 @@ void Update(Player* bot, uint32 diff)
         state.role = GetRoleForClassSpec(bot->getClass(), activeSpec);
     }
 
+    if (TryNexusResurrection(bot))
+        return;
     if (BotAvoidance::TryHandleNexusMechanics(bot))
     {
         UpdateNexusAvoidanceDefense(bot, diff, state);
@@ -7162,6 +7339,10 @@ void LoadGatherLootData()
 
 void Forget(ObjectGuid botGuid)
 {
+    {
+        std::lock_guard lock(nexusRecoveryMutex);
+        nexusRecoveryPending.erase(botGuid);
+    }
     CoaBotScheduling::Forget(botGuid);
     CoaBotScheduling::CancelWork(botGuid);
     states.erase(botGuid);

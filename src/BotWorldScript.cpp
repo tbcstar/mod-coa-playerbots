@@ -235,6 +235,7 @@ public:
             return;
 
         CoaBotPerf::Increment("bot_deaths");
+        BotAI::NoteNexusDeath(player);
         DangerMap::NoteDeath(player->GetMapId(), player->GetPositionX(), player->GetPositionY());
         LOG_INFO("module.coa-playerbots", "BotDeath: '{}' (class {}, level {}) died on map {} zone {} at ({:.0f} {:.0f} {:.0f}), underwater {}, attackers {}, in combat {}.",
             player->GetName(), uint32(player->getClass()), uint32(player->GetLevel()), player->GetMapId(), player->GetZoneId(),
