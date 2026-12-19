@@ -4964,6 +4964,14 @@ void BotMgr::AdaptiveUpdate(uint32 diff)
     if (online <= highWatermark)
         return; // inside the dead band -- the hysteresis that keeps a burst from flapping every cycle.
 
+    uint32 const maxDrop = std::min(sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.MaxLogoutsPerCycle", 10), online - target);
+    if (!maxDrop)
+    {
+        _adaptiveCooldownMs = cooldownMs;
+        LOG_INFO("module.coa-playerbots", "BotMgr.Adaptive: scaled down 0 companion(s) to approach the target of {} (was {} online).",
+            target, online);
+        return;
+    }
     time_t const now = time(nullptr);
     uint32 const minOnlineMs = sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.LogoutMinOnlineMs", 120000);
     struct Candidate
@@ -4977,7 +4985,7 @@ void BotMgr::AdaptiveUpdate(uint32 diff)
     for (WorldSession* session : _botSessions)
     {
         Player* bot = session->GetPlayer();
-        if (!bot || !bot->IsInWorld() || IsProtectedBot(bot))
+        if (!bot || !bot->IsInWorld())
             continue;
         if (bot->GetGroup() || bot->InBattleground() || bot->IsInCombat() || bot->IsBeingTeleported())
             continue;
@@ -5016,18 +5024,29 @@ void BotMgr::AdaptiveUpdate(uint32 diff)
         return a.since > b.since;
     });
 
-    uint32 const room = online - target;
-    uint32 const toDrop = std::min({sConfigMgr->GetOption<uint32>("CoaBots.Adaptive.MaxLogoutsPerCycle", 10), room, uint32(candidates.size())});
-    for (uint32 i = 0; i < toDrop; ++i)
+    uint32 dropped = 0;
+    for (Candidate const& candidate : candidates)
     {
+        if (dropped >= maxDrop)
+            break;
+        if (IsProtectedBot(candidate.guid))
+            continue;
         LOG_INFO("module.coa-playerbots",
             "BotMgr.Adaptive: scaling down '{}' -- {} companion(s) online is above the high watermark ({}), target {}.",
-            candidates[i].name, online, highWatermark, target);
-        DespawnBot(candidates[i].guid, nullptr);
+            candidate.name, online, highWatermark, target);
+        DespawnBot(candidate.guid, nullptr);
+        ++dropped;
+    }
+    if (!dropped)
+    {
+        LOG_INFO("module.coa-playerbots",
+            "BotMgr.Adaptive: {} companion(s) online exceeds the high watermark ({}), but none is idle enough to scale down (target {}).",
+            online, highWatermark, target);
+        return;
     }
     _adaptiveCooldownMs = cooldownMs;
     LOG_INFO("module.coa-playerbots", "BotMgr.Adaptive: scaled down {} companion(s) to approach the target of {} (was {} online).",
-        toDrop, target, online);
+        dropped, target, online);
 }
 
 void BotMgr::CheckAllBotsMaxLevel()
