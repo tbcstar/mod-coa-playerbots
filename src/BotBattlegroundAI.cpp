@@ -40,9 +40,18 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
+struct StagingGoal
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    ObjectGuid barrier;
+};
+
 struct BotBGState
 {
     uint32 leaveTimerMs = 0;
@@ -76,6 +85,11 @@ struct BotBGState
     bool carrierFinalLegLogged = false; // WSG: the carrier's last-stretch line logs once per carrier stint, not every tick
     uint32 huntCheckMs = 0;         // WSG: throttle for the hunt attribution line that separates a relation gate from an acquisition gate
     bool huntAcquireGranted = false; // WSG: the 12 yd carrier exemption passed this tick, so the hunt-check line reports the real allowance
+    uint32 prepInstance = 0;        // battleground instance whose preparation staging the fields below describe
+    bool prepHasGoal = false;       // a reachable spot behind the team's gate was found this preparation
+    StagingGoal prepGoal;           // where the bot waits for the gates to open and mounts up
+    uint32 prepRetryAt = 0;         // next ms at which a refused walk retries the staging search
+    uint32 prepFailures = 0;        // consecutive navigation refusals toward the current staging spot
 };
 
 static std::unordered_map<ObjectGuid, BotBGState> s_bgStates;
@@ -319,6 +333,136 @@ uint32 GetRacialGroundMount(Player* bot)
         case RACE_DRAENEI:       return 34406; // Brown Elekk
         default:                 return 0;
     }
+}
+
+bool SelectStagingGoal(Player* bot, Battleground* bg, StagingGoal& goal)
+{
+    Position const* home = bg->GetTeamStartPosition(bot->GetBgTeamId());
+    if (!home || !std::isfinite(home->GetPositionX()) || !std::isfinite(home->GetPositionY()) || !std::isfinite(home->GetPositionZ()))
+        return false;
+
+    TeamId const team = bot->GetBgTeamId();
+    std::vector<GameObject*> barriers;
+    if (BattlegroundWS* ws = bg->ToBattlegroundWS())
+    {
+        uint32 const first = team == TEAM_ALLIANCE ? BG_WS_OBJECT_DOOR_A_1 : BG_WS_OBJECT_DOOR_H_1;
+        barriers.push_back(ws->GetBGObject(first));
+        barriers.push_back(ws->GetBGObject(first + 1));
+    }
+    else if (BattlegroundAB* ab = bg->ToBattlegroundAB())
+        barriers.push_back(ab->GetBGObject(team == TEAM_ALLIANCE ? BG_AB_OBJECT_GATE_A : BG_AB_OBJECT_GATE_H));
+    else if (BattlegroundEY* ey = bg->ToBattlegroundEY())
+        barriers.push_back(ey->GetBGObject(team == TEAM_ALLIANCE ? BG_EY_OBJECT_DOOR_A : BG_EY_OBJECT_DOOR_H));
+    else
+        return false;
+    barriers.erase(std::remove(barriers.begin(), barriers.end(), nullptr), barriers.end());
+    if (barriers.empty())
+        return false;
+
+    uint32 slot = 0;
+    for (auto const& [guid, member] : bg->GetPlayers())
+        if (member && member != bot && member->GetBgTeamId() == team && guid.GetRawValue() < bot->GetGUID().GetRawValue())
+            ++slot;
+
+    bool const platform = bot->GetMapId() == MAP_EYE_OF_THE_STORM;
+    float const homeX = home->GetPositionX();
+    float const homeY = home->GetPositionY();
+    float const homeZ = home->GetPositionZ();
+    uint32 const rows = slot / 5;
+    size_t const preferred = rows % barriers.size();
+
+    for (size_t attempt = 0; attempt < barriers.size(); ++attempt)
+    {
+        GameObject* barrier = barriers[(preferred + attempt) % barriers.size()];
+        float ox = barrier->GetPositionX();
+        float oy = barrier->GetPositionY();
+        float oz = barrier->GetPositionZ();
+        if (platform)
+        {
+            float const cx = 2174.0f - homeX;
+            float const cy = 1569.0f - homeY;
+            float const cd = std::hypot(cx, cy);
+            if (cd <= 1.0f)
+                continue;
+            ox = homeX + cx / cd * 3.0f;
+            oy = homeY + cy / cd * 3.0f;
+            oz = homeZ;
+        }
+        float const len = std::hypot(homeX - ox, homeY - oy);
+        float const dx = len >= 1.0f ? (homeX - ox) / len : 1.0f;
+        float const dy = len >= 1.0f ? (homeY - oy) / len : 0.0f;
+        float const side = (int(slot % 5) - 2) * (platform ? 1.5f : 2.0f);
+        float const back = (platform ? 0.0f : 6.0f) + float(rows) * (platform ? 1.8f : 2.5f);
+        float const gx = ox + dx * back - dy * side;
+        float const gy = oy + dy * back + dx * side;
+        float const gz = oz;
+        if (std::hypot(gx - homeX, gy - homeY) > 60.0f || std::fabs(gz - homeZ) > 12.0f)
+            continue;
+        float pathLength = -1.0f;
+        if (BotMovement::QueryDirectPathLength(bot, gx, gy, gz, pathLength) && pathLength <= 0.0f)
+            continue;
+        goal.x = gx;
+        goal.y = gy;
+        goal.z = gz;
+        goal.barrier = barrier->GetGUID();
+        return true;
+    }
+    return false;
+}
+
+void PrepareBattleground(Player* bot, BotBGState& state, Battleground* bg, uint32 diff)
+{
+    uint32 const now = getMSTime();
+    if (state.prepInstance != bg->GetInstanceID())
+    {
+        state.prepInstance = bg->GetInstanceID();
+        state.prepHasGoal = false;
+        state.prepGoal = StagingGoal();
+        state.prepRetryAt = 0;
+        state.prepFailures = 0;
+    }
+
+    if (!state.prepHasGoal && (state.prepRetryAt == 0 || int32(now - state.prepRetryAt) >= 0))
+    {
+        state.prepRetryAt = now + 3000;
+        state.prepHasGoal = SelectStagingGoal(bot, bg, state.prepGoal);
+        state.prepFailures = 0;
+    }
+    if (!state.prepHasGoal)
+    {
+        BgPreGate(bot, state, diff, "preparation-no-staging", bg);
+        BotMovement::ForceStopOwner(bot, MoveOwner::Battleground);
+        return;
+    }
+
+    if (bot->IsNonMeleeSpellCast(false))
+        return;
+
+    if (!bot->IsMounted() && BotMovement::GetMountState(bot) != MountState::MountCasting
+        && BotMovement::CanMount(bot, 0.0f) && BotMovement::SelectMountSpell(bot, false) != 0)
+    {
+        if (BotMovement::RequestMount(bot, MoveOwner::Battleground, 0.0f, false))
+            return;
+    }
+
+    float const dist = std::hypot(bot->GetPositionX() - state.prepGoal.x, bot->GetPositionY() - state.prepGoal.y);
+    if (dist > 2.0f || std::fabs(bot->GetPositionZ() - state.prepGoal.z) > 4.0f)
+    {
+        NavStatus const nav = BotMovement::Navigate(bot, MoveOwner::Battleground,
+            0xC0A0ull | (uint64(bg->GetInstanceID()) << 32), state.prepGoal.x, state.prepGoal.y, state.prepGoal.z, 1.5f, nullptr, false, false);
+        if ((nav == NavStatus::Blocked || nav == NavStatus::Stuck) && ++state.prepFailures >= 3)
+        {
+            state.prepHasGoal = false;
+            state.prepRetryAt = now + 5000;
+            state.prepFailures = 0;
+            BotMovement::ForceStopOwner(bot, MoveOwner::Battleground);
+        }
+        return;
+    }
+
+    state.prepFailures = 0;
+    BotMovement::ForceStopOwner(bot, MoveOwner::Battleground);
+    BgPreGate(bot, state, diff, "preparation-staged", bg);
 }
 }
 
@@ -840,9 +984,7 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
 
     if (status == STATUS_WAIT_JOIN)
     {
-        BgLog(bot, state, "waits for the gates");
-        // Match preparation phase: gates are closed! Stay in spawn area and clear movement
-        BotMovement::ForceStopOwner(bot, MoveOwner::Battleground);
+        PrepareBattleground(bot, state, bg, diff);
         return true;
     }
 
@@ -864,6 +1006,17 @@ bool BotBattlegroundAI::Update(Player* bot, uint32 diff)
     {
         BgPreGate(bot, state, diff, "not-in-progress", bg);
         return false;
+    }
+
+    if (state.prepInstance == bg->GetInstanceID() && !state.prepGoal.barrier.IsEmpty())
+    {
+        GameObject* barrier = bot->GetMap() ? bot->GetMap()->GetGameObject(state.prepGoal.barrier) : nullptr;
+        if (barrier && barrier->isSpawned() && barrier->GetGoState() == GO_STATE_READY)
+        {
+            BgPreGate(bot, state, diff, "gate-closed", bg);
+            BotMovement::ForceStopOwner(bot, MoveOwner::Battleground);
+            return true;
+        }
     }
 
     if (BgLogEnabled())
