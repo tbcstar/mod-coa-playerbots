@@ -4467,6 +4467,24 @@ static bool CompanionAllyInReach(Player* bot, Player* ally)
         sConfigMgr->GetOption<bool>("CoaBots.Move.IgnoreAllyAnchors", true));
 }
 
+// A reputation faction (the Timbermaw, a city, the Argent Dawn) is hostile only while the
+// leader's standing with it is hostile. The player's own faction template keeps such an NPC
+// readable as an attackable target, so a leader clicking a neutral quest giver to talk would
+// otherwise look like an attack order. Factions without reputation keep the template answer.
+static bool LeaderSelectionIsHostile(Unit const* selected, Player const* leader)
+{
+    if (!selected || !leader)
+        return false;
+    Creature const* creature = selected->ToCreature();
+    if (!creature)
+        return true;
+    FactionTemplateEntry const* factionTemplate = creature->GetFactionTemplateEntry();
+    FactionEntry const* faction = factionTemplate ? sFactionStore.LookupEntry(factionTemplate->faction) : nullptr;
+    if (!faction || !faction->CanHaveReputation())
+        return true;
+    return selected->IsHostileTo(leader);
+}
+
 // CoA focus fire: the enemy the group as a whole is on -- the leader's own target first, then the
 // tank's, then whatever most living members are already fighting. Player report: "the DPS ones run
 // all over the place; they should follow normally and focus the current target". A DPS bot that
@@ -4497,10 +4515,14 @@ static Unit* FindLeaderSelectedEngageTarget(Player* bot, Player* leader)
     if (selection.alive && selection.inWorld && selection.sameMap)
     {
         selection.attackable = bot->IsValidAttackTarget(selected);
+        selection.hostileToLeader = LeaderSelectionIsHostile(selected, leader);
         selection.targetToLeaderDistance = leader->GetDistance(selected);
     }
     else
+    {
         selection.attackable = false;
+        selection.hostileToLeader = false;
+    }
 
     float const maxDistance = sConfigMgr->GetOption<float>("CoaBots.Follow.MaxLeadDistance", 40.0f);
     if (!BotPlayerTarget::IsEngageOrder(selection, maxDistance))
@@ -4549,10 +4571,13 @@ static Unit* FindGroupFocusTarget(Player* bot, Group* group)
 
     if (leader && leader->IsInCombat())
     {
-        Unit* picks[2] = { leader->GetVictim(), leader->GetSelectedUnit() };
+        Unit* leaderVictim = leader->GetVictim();
+        Unit* picks[2] = { leaderVictim, leader->GetSelectedUnit() };
         for (Unit* pick : picks)
         {
             if (!pick || !pick->IsAlive() || pick->GetMapId() != bot->GetMapId() || !bot->IsValidAttackTarget(pick))
+                continue;
+            if (pick != leaderVictim && !LeaderSelectionIsHostile(pick, leader))
                 continue;
             BotFocusFire::Candidate& c = touch(pick, true, false);
             if (c.votes < 1)
@@ -4610,7 +4635,7 @@ Unit* FindGroupCombatTarget(Player* bot, Group* group)
         if (Unit* victim = member->GetVictim())
             return victim;
         if (Unit* selected = member->GetSelectedUnit())
-            if (selected->IsAlive() && member->IsValidAttackTarget(selected))
+            if (selected->IsAlive() && member->IsValidAttackTarget(selected) && LeaderSelectionIsHostile(selected, member))
                 return selected;
         for (Unit* attacker : member->getAttackers())
             if (attacker && attacker->IsAlive() && member->IsValidAttackTarget(attacker))

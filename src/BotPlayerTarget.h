@@ -19,6 +19,7 @@ struct Selection
     bool inWorld = true;
     bool sameMap = true;
     bool attackable = true;
+    bool hostileToLeader = true;
     bool playerControlled = false;
     float targetToLeaderDistance = -1.0f;
 };
@@ -33,12 +34,14 @@ inline bool InReach(Selection const& selection, float maxDistance)
 }
 
 // The leader's pick is an engage order only when it is a live, attackable, non-player
-// target on the same map and reasonably close to the leader. World PvP (players and
-// player-owned units) is never started by this path.
+// target on the same map, hostile to the leader (a reputation-neutral quest giver the
+// leader clicks to talk is not), and reasonably close to the leader. World PvP (players
+// and player-owned units) is never started by this path.
 inline bool IsEngageOrder(Selection const& selection, float maxDistance)
 {
     return selection.present && selection.alive && selection.inWorld && selection.sameMap &&
-        selection.attackable && !selection.playerControlled && InReach(selection, maxDistance);
+        selection.attackable && selection.hostileToLeader && !selection.playerControlled &&
+        InReach(selection, maxDistance);
 }
 
 // Once combat has started the bot finishes the fight; before that, it follows the

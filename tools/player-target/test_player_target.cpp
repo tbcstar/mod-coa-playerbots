@@ -19,6 +19,7 @@ Selection Valid(float distance = 10.0f)
     s.inWorld = true;
     s.sameMap = true;
     s.attackable = true;
+    s.hostileToLeader = true;
     s.playerControlled = false;
     s.targetToLeaderDistance = distance;
     return s;
@@ -37,6 +38,15 @@ void TestInvalidStatesAreRejected()
     { Selection s = Valid(); s.inWorld = false; assert(!IsEngageOrder(s, 40.0f)); }
     { Selection s = Valid(); s.sameMap = false; assert(!IsEngageOrder(s, 40.0f)); }
     { Selection s = Valid(); s.attackable = false; assert(!IsEngageOrder(s, 40.0f)); }
+}
+
+void TestNonHostileSelectionsAreRejected()
+{
+    // A reputation-neutral quest giver (a Timbermaw, a city faction) is attackable for the
+    // player's faction template, but clicking it to talk is not an engage order for the party.
+    Selection s = Valid();
+    s.hostileToLeader = false;
+    assert(!IsEngageOrder(s, 40.0f));
 }
 
 void TestPlayerControlledTargetsAreRejected()
@@ -81,6 +91,7 @@ int main()
 {
     TestValidSelectionIsAnOrder();
     TestInvalidStatesAreRejected();
+    TestNonHostileSelectionsAreRejected();
     TestPlayerControlledTargetsAreRejected();
     TestDistanceBoundary();
     TestBadMaxDistanceDisablesTheOrder();
