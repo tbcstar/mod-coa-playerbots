@@ -32,6 +32,8 @@
  */
 
 #include "BotAI.h"
+#include "humanlike/PersonaProfile.h"
+#include "humanlike/DecisionScheduler.h"
 #include "BotManualTakeover.h"
 #include "BotPlayerTarget.h"
 #include "pvp/PvpCheckPacer.h"
@@ -4762,6 +4764,22 @@ AmbientProfile MakeAmbientProfile(Player* bot, BotAIState& state)
     return profile;
 }
 
+namespace
+{
+    bool HumanLikeEnabled()
+    {
+        static bool enabled = false;
+        static uint32 lastCheckMs = 0;
+        uint32 const now = getMSTime();
+        if (!lastCheckMs || now < lastCheckMs || now - lastCheckMs >= 10000)
+        {
+            lastCheckMs = now;
+            enabled = sConfigMgr->GetOption<bool>("CoaBots.HumanLike.Enable", false);
+        }
+        return enabled;
+    }
+}
+
 WorldPersona MakeWorldPersona(Player* bot, BotAIState& state)
 {
     EnsurePersonality(bot, state);
@@ -4775,6 +4793,23 @@ WorldPersona MakeWorldPersona(Player* bot, BotAIState& state)
     persona.patience = p.patience;
     persona.sociability = p.sociability;
     persona.lean = uint8(state.soloIntent);
+
+    HumanLike::PersonaProfile expanded;
+    if (BotAI::GetHumanLikePersona(bot, expanded))
+    {
+        persona.combatProficiency = expanded.combatProficiency;
+        persona.riskTolerance = expanded.riskTolerance;
+        persona.socialInitiative = expanded.socialInitiative;
+        persona.economyPreference = expanded.economyPreference;
+        persona.exploration = expanded.exploration;
+        persona.crafting = expanded.crafting;
+        persona.groupPreference = expanded.groupPreference;
+        persona.restPreference = expanded.restPreference;
+        persona.aggression = expanded.aggression;
+        persona.resourceConservation = expanded.resourceConservation;
+        persona.formationDiscipline = expanded.formationDiscipline;
+        persona.interruptDiscipline = expanded.interruptDiscipline;
+    }
     return persona;
 }
 
@@ -4787,7 +4822,7 @@ WorldPersona MakeWorldPersona(Player* bot, BotAIState& state)
 // Before the brain existed, SoloIntent's scan order, the quest scans, the long-distance quest walk,
 // the grind anchor and the ambient errands each decided on their own to move the bot; now exactly
 // one of them runs per tick, the one the brain chose.
-void UpdateSoloWorld(Player* bot, uint32 diff, BotAIState& state)
+void UpdateSoloWorld(Player* bot, uint32 diff, BotAIState& state, bool allowNewAmbientWork)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::SoloWorld);
     // Active guild gather order: travel to target area and gather the requested resource
@@ -4928,7 +4963,7 @@ void UpdateSoloWorld(Player* bot, uint32 diff, BotAIState& state)
             return;
         }
 
-        AmbientTick ambient = BotWorldBehavior::UpdateBeforeSolo(bot, ambientProfile);
+        AmbientTick ambient = BotWorldBehavior::UpdateBeforeSolo(bot, ambientProfile, allowNewAmbientWork);
         if (ambient == AmbientTick::Busy)
         {
             WorldBrain::NotifyAmbientBusy(bot);
@@ -4969,7 +5004,7 @@ void UpdateSoloWorld(Player* bot, uint32 diff, BotAIState& state)
 
     // Cosmetic errands (town services, wandering, a trip to a gathering or grinding area) only
     // start when the chosen activity found nothing to do.
-    BotWorldBehavior::UpdateAfterSolo(bot, ambientProfile, started);
+    BotWorldBehavior::UpdateAfterSolo(bot, ambientProfile, started, allowNewAmbientWork);
 }
 
 // combatRole drives movement/positioning/taunt-eligibility behavior; profileRole is what's
@@ -4977,7 +5012,7 @@ void UpdateSoloWorld(Player* bot, uint32 diff, BotAIState& state)
 // value, except for Support, which fights like Dps (combatRole) but must still find its own
 // Support-tagged profile (profileRole), not silently fail profile lookup and fall back to the
 // generic spellbook chain forever.
-void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profileRole, BotAIState& state)
+void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profileRole, BotAIState& state, bool allowNewAmbientWork)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::Offensive);
     bool groupedFollower = bot->GetGroup() && !WorldParties::IsLeader(bot->GetGUID());
@@ -5280,7 +5315,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
                     state.gatherWalkTargetGuid = ObjectGuid::Empty;
                     state.fishingBobberGuid = ObjectGuid::Empty;
                     state.fishingCastInProgress = false;
-                    UpdateSoloWorld(bot, diff, state);
+                    UpdateSoloWorld(bot, diff, state, allowNewAmbientWork);
                 }
                 // An in-flight gathering or fishing action finishes before anything else is
                 // decided; everything else goes through the open-world layer (UpdateSoloWorld).
@@ -5293,7 +5328,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
                 else if (state.fishingCastInProgress)
                     TryWaitForFishingCast(bot, diff, state);
                 else
-                    UpdateSoloWorld(bot, diff, state);
+                    UpdateSoloWorld(bot, diff, state, allowNewAmbientWork);
             }
             else
             {
@@ -5803,7 +5838,7 @@ void UpdateOffensive(Player* bot, uint32 diff, BotRole combatRole, BotRole profi
     }
 }
 
-void UpdateHealer(Player* bot, uint32 diff, BotAIState& state)
+void UpdateHealer(Player* bot, uint32 diff, BotAIState& state, bool allowNewAmbientWork)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::Healer);
     if (!bot || !bot->IsAlive() || !bot->IsInWorld())
@@ -6007,7 +6042,7 @@ void UpdateHealer(Player* bot, uint32 diff, BotAIState& state)
         // to hold aggro just because there's nothing to heal this tick. profileRole is also
         // Dps here (not Healer) -- a Healer-role bot generally has no separate Dps-tagged
         // profile of its own, so this correctly falls through to the generic spellbook chain.
-        UpdateOffensive(bot, diff, BotRole::Dps, BotRole::Dps, state);
+        UpdateOffensive(bot, diff, BotRole::Dps, BotRole::Dps, state, allowNewAmbientWork);
         return;
     }
 
@@ -6153,14 +6188,14 @@ void UpdateHealer(Player* bot, uint32 diff, BotAIState& state)
 // Support: maintain the party/raid buff, then fight exactly like Dps (a real Support player
 // still pulls their weight on damage -- see docs/roles.md's role taxonomy: every Support spec
 // but one is a DPS-hybrid, not a backline-only role). No taunt priority (that's Tank's job).
-void UpdateSupport(Player* bot, uint32 diff, BotAIState& state)
+void UpdateSupport(Player* bot, uint32 diff, BotAIState& state, bool allowNewAmbientWork)
 {
     TryMaintainBuff(bot, diff, state);
     // Item 12, Phase 2 fixup: combatRole is Dps (fights like one -- taunt/threat logic must not
     // apply), but profileRole stays Support so a registered "*_Support" Data-Driven profile is
     // actually found instead of silently failing lookup under BotRole::Dps forever and falling
     // back to the generic spellbook chain for every Support-role class/spec.
-    UpdateOffensive(bot, diff, BotRole::Dps, BotRole::Support, state);
+    UpdateOffensive(bot, diff, BotRole::Dps, BotRole::Support, state, allowNewAmbientWork);
 }
 
 // Awake hostile creatures of some weight within range of a point: what a ghost would wake up next to.
@@ -7067,7 +7102,7 @@ bool IsNexusRecoveryPending(Player* bot)
     return bot && nexusRecoveryPending.count(bot->GetGUID()) != 0;
 }
 
-void Update(Player* bot, uint32 diff)
+void Update(Player* bot, uint32 diff, bool allowNewAmbientWork)
 {
     CoaBotPerf::Scope perfScope(CoaBotPerf::Metric::AI);
     if (bot) CoaBotPerf::MarkDispatch(bot->GetGUID().GetRawValue());
@@ -7092,9 +7127,9 @@ void Update(Player* bot, uint32 diff)
         TryMaintainWeaponImbues(bot, diff, state);
         TryMaintainTotems(bot, diff, state);
         state.role = GetRoleForClassSpec(bot->getClass(), bot->GetPlayerSetting("core.ascension_active_spec", 0).value);
-        if (state.role == BotRole::Healer) UpdateHealer(bot, diff, state);
-        else if (state.role == BotRole::Support) UpdateSupport(bot, diff, state);
-        else UpdateOffensive(bot, diff, state.role, state.role, state);
+        if (state.role == BotRole::Healer) UpdateHealer(bot, diff, state, allowNewAmbientWork);
+        else if (state.role == BotRole::Support) UpdateSupport(bot, diff, state, allowNewAmbientWork);
+        else UpdateOffensive(bot, diff, state.role, state.role, state, allowNewAmbientWork);
         return;
     }
 
@@ -7329,11 +7364,11 @@ void Update(Player* bot, uint32 diff)
     }
 
     if (state.role == BotRole::Healer)
-        UpdateHealer(bot, diff, state);
+        UpdateHealer(bot, diff, state, allowNewAmbientWork);
     else if (state.role == BotRole::Support)
-        UpdateSupport(bot, diff, state);
+        UpdateSupport(bot, diff, state, allowNewAmbientWork);
     else
-        UpdateOffensive(bot, diff, state.role, state.role, state);
+        UpdateOffensive(bot, diff, state.role, state.role, state, allowNewAmbientWork);
 }
 
 void LoadGatherLootData()
@@ -7363,6 +7398,7 @@ void Forget(ObjectGuid botGuid)
     }
     CoaBotScheduling::Forget(botGuid);
     CoaBotScheduling::CancelWork(botGuid);
+    HumanLike::GlobalDecisionScheduler().CancelBot(botGuid.GetCounter());
     states.erase(botGuid);
     BotAI::ForgetRotationState(botGuid);
     SpellResolver::Invalidate(botGuid);
@@ -7491,6 +7527,29 @@ void GetProfessionLeans(Player* bot, uint8& gathering, uint8& fishing)
     EnsurePersonality(bot, state);
     gathering = state.personality.gathering;
     fishing = state.personality.fishing;
+}
+
+bool GetHumanLikePersona(Player* bot, HumanLike::PersonaProfile& out)
+{
+    if (!bot || !HumanLikeEnabled())
+        return false;
+
+    BotAIState& state = states[bot->GetGUID()];
+    EnsurePersonality(bot, state);
+
+    BotPersonality const& p = state.personality;
+    HumanLike::LegacyProfileSlots legacy;
+    legacy.version = HumanLike::LEGACY_PROFILE_VERSION;
+    legacy.archetype = static_cast<uint32>(p.archetype);
+    legacy.questing = p.questing;
+    legacy.gathering = p.gathering;
+    legacy.fishing = p.fishing;
+    legacy.grinding = p.grinding;
+    legacy.patience = p.patience;
+    legacy.sociability = p.sociability;
+    legacy.seed = p.seed;
+
+    return HumanLike::FromLegacy(legacy, out);
 }
 
 void ReportProfile(Player* bot, ChatHandler* handler)

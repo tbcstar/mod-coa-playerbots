@@ -18,6 +18,8 @@
 #include "AscensionCoATalentData.h"
 #include "BotAI.h"
 #include "BotFollowGuards.h"
+#include "humanlike/DecisionScheduler.h"
+#include "humanlike/AdaptiveBudget.h"
 #include "BotMovement.h"
 #include "BotBattlegroundAI.h"
 #include "BotEconomy.h"
@@ -54,9 +56,11 @@
 #include "LFGMgr.h"
 #include "WorldSessionMgr.h"
 #include "GuildPackets.h"
+#include <chrono>
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
+#include "GameTime.h"
 #include "LootMgr.h"
 #include "Mail.h"
 #include "ObjectAccessor.h"
@@ -4729,6 +4733,16 @@ void BotMgr::Update(uint32 diff)
     // decision of each bot is offset by its guid so they do not all think on the same tick.
     BotAddonChat::ProcessPendingQueries();
     sessionMaintenance.Stop();
+    static bool humanLikeEnabled = false;
+    static uint32 humanLikeAmbientIntervalMs = 3000;
+    static uint32 humanLikeAmbientBudgetPerTick = 64;
+    static uint32 humanLikeAmbientMinBudgetPerTick = 8;
+    static uint32 humanLikeAmbientTargetWorkUs = 1500;
+    static uint32 humanLikeMetricsLogIntervalMs = 60000;
+    static uint32 humanLikeMetricsLogAgeMs = 0;
+    static bool humanLikeMetricsLogEnabled = false;
+    static uint64 humanLikeLoopAverageUs = 0;
+    static HumanLike::AdaptiveBudgetController humanLikeAdaptiveBudget(8, 64, 1500);
     _aiConfigAgeMs += diff;
     if (_aiConfigAgeMs >= 10000)
     {
@@ -4737,6 +4751,21 @@ void BotMgr::Update(uint32 diff)
         _aiIdleIntervalMs = sConfigMgr->GetOption<uint32>("CoaBots.AI.IdleIntervalMs", 250);
         _tradeEnabled = sConfigMgr->GetOption<bool>("CoaBots.Trade.Enable", true);
         _autoLootInGroup = sConfigMgr->GetOption<bool>("CoaBots.Loot.AutoLootInGroup", false);
+        humanLikeEnabled = sConfigMgr->GetOption<bool>("CoaBots.HumanLike.Enable", false);
+        humanLikeAmbientIntervalMs = std::clamp<uint32>(
+            sConfigMgr->GetOption<uint32>("CoaBots.HumanLike.AmbientIntervalMs", 3000), 1000, 30000);
+        humanLikeAmbientBudgetPerTick = std::clamp<uint32>(
+            sConfigMgr->GetOption<uint32>("CoaBots.HumanLike.AmbientBudgetPerTick", 64), 1, 512);
+        humanLikeAmbientMinBudgetPerTick = std::clamp<uint32>(
+            sConfigMgr->GetOption<uint32>("CoaBots.HumanLike.AmbientMinBudgetPerTick", 8), 1,
+            humanLikeAmbientBudgetPerTick);
+        humanLikeAmbientTargetWorkUs = std::clamp<uint32>(
+            sConfigMgr->GetOption<uint32>("CoaBots.HumanLike.AmbientTargetWorkUs", 1500), 100, 10000);
+        humanLikeMetricsLogIntervalMs = std::clamp<uint32>(
+            sConfigMgr->GetOption<uint32>("CoaBots.HumanLike.MetricsLogIntervalMs", 60000), 10000, 600000);
+        humanLikeMetricsLogEnabled = sConfigMgr->GetOption<bool>("CoaBots.HumanLike.MetricsLogEnable", false);
+        humanLikeAdaptiveBudget.Configure(
+            humanLikeAmbientMinBudgetPerTick, humanLikeAmbientBudgetPerTick, humanLikeAmbientTargetWorkUs);
     }
     {
         CoaBotPerf::Scope scope(CoaBotPerf::Metric::ManagerTrades);
@@ -4749,8 +4778,36 @@ void BotMgr::Update(uint32 diff)
     CoaBotPerf::Gauge("sessions", _botSessions.size());
     uint32 const combatIntervalMs = _aiCombatIntervalMs;
     uint32 const idleIntervalMs = _aiIdleIntervalMs;
+    uint64 const humanLikeNowMs = static_cast<uint64>(GameTime::GetGameTimeMS().count());
+    HumanLike::DecisionScheduler& humanLikeScheduler = HumanLike::GlobalDecisionScheduler();
+    if (humanLikeEnabled)
+    {
+        for (WorldSession* session : _botSessions)
+        {
+            Player* bot = session->GetPlayer();
+            if (!bot)
+                continue;
+
+            uint64 const botGuid = bot->GetGUID().GetCounter();
+            if (!humanLikeScheduler.HasPending(botGuid, HumanLike::WorkKind::AmbientActivity) &&
+                !humanLikeScheduler.IsReady(botGuid, HumanLike::WorkKind::AmbientActivity))
+            {
+                uint64 const jitter = botGuid % std::max<uint32>(1, humanLikeAmbientIntervalMs / 5);
+                humanLikeScheduler.Schedule(
+                    botGuid,
+                    HumanLike::WorkKind::AmbientActivity,
+                    HumanLike::WorkPriority::AmbientLife,
+                    humanLikeNowMs + humanLikeAmbientIntervalMs + jitter);
+            }
+        }
+    }
+    auto const humanLikeLoopStart = std::chrono::steady_clock::now();
     if (CoaBotScheduling::Enabled())
-        CoaBotScheduling::Update(_botSessions, [](Player* bot, uint32 elapsed) { BotAI::Update(bot, elapsed); });
+        CoaBotScheduling::Update(_botSessions, [](Player* bot, uint32 elapsed) {
+            bool const allowNewAmbientWork = !humanLikeEnabled || HumanLike::GlobalDecisionScheduler().ConsumeReady(
+                bot->GetGUID().GetCounter(), HumanLike::WorkKind::AmbientActivity);
+            BotAI::Update(bot, elapsed, allowNewAmbientWork);
+        });
     else
     {
         struct ReadyUpdate
@@ -4780,7 +4837,12 @@ void BotMgr::Update(uint32 diff)
             if (CoaBotScheduling::BudgetsEnabled())
                 ready.push_back({bot->GetGUID(), elapsed, interval, !bot->IsInCombat() && !CoaBotScheduling::Protected(bot),
                                  CoaBotScheduling::PendingWorkOrder(bot->GetGUID())});
-            else BotAI::Update(bot, elapsed);
+            else
+            {
+                bool const allowNewAmbientWork = !humanLikeEnabled || HumanLike::GlobalDecisionScheduler().ConsumeReady(
+                    bot->GetGUID().GetCounter(), HumanLike::WorkKind::AmbientActivity);
+                BotAI::Update(bot, elapsed, allowNewAmbientWork);
+            }
         }
         std::stable_sort(ready.begin(), ready.end(), [](ReadyUpdate const& a, ReadyUpdate const& b)
         {
@@ -4790,9 +4852,40 @@ void BotMgr::Update(uint32 diff)
             if (Player* bot = ObjectAccessor::FindPlayer(update.guid))
             {
                 if (!update.background) CoaBotScheduling::CancelWork(bot->GetGUID());
-                BotAI::Update(bot, update.elapsed);
+                bool const allowNewAmbientWork = !humanLikeEnabled || HumanLike::GlobalDecisionScheduler().ConsumeReady(
+                    bot->GetGUID().GetCounter(), HumanLike::WorkKind::AmbientActivity);
+                BotAI::Update(bot, update.elapsed, allowNewAmbientWork);
                 CoaBotScheduling::DeferWorkFor(bot->GetGUID(), update.interval);
             }
+    }
+    auto const humanLikeLoopEnd = std::chrono::steady_clock::now();
+    uint64 const humanLikeLoopWorkUs = static_cast<uint64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(humanLikeLoopEnd - humanLikeLoopStart).count());
+    humanLikeLoopAverageUs = humanLikeLoopAverageUs ? (humanLikeLoopAverageUs * 7 + humanLikeLoopWorkUs) / 8
+                                                   : humanLikeLoopWorkUs;
+    std::size_t const humanLikeDueDepth = humanLikeScheduler.DueCount(humanLikeNowMs);
+    if (humanLikeEnabled)
+    {
+        humanLikeAdaptiveBudget.Observe(humanLikeLoopWorkUs, humanLikeDueDepth);
+        HumanLike::SchedulerBudget humanLikeBudget;
+        humanLikeBudget.total = humanLikeAdaptiveBudget.CurrentBudget(humanLikeAmbientBudgetPerTick);
+        humanLikeBudget.perPriority = { 0, 0, humanLikeBudget.total, 0, 0 };
+        for (HumanLike::ScheduledWork const& job : humanLikeScheduler.TakeDue(humanLikeNowMs, humanLikeBudget))
+            humanLikeScheduler.MarkReady(job);
+    }
+
+    humanLikeMetricsLogAgeMs += diff;
+    if (humanLikeMetricsLogEnabled && humanLikeMetricsLogAgeMs >= humanLikeMetricsLogIntervalMs)
+    {
+        humanLikeMetricsLogAgeMs = 0;
+        HumanLike::AdaptiveBudgetSnapshot const adaptive = humanLikeAdaptiveBudget.Snapshot();
+        HumanLike::SchedulerMetrics const& metrics = humanLikeScheduler.Metrics();
+        LOG_INFO("module.coa-playerbots",
+            "HumanLike scheduler: enabled={}, bots={}, due={}, budget={}/{}, avgBotLoop={}us target={}us, "
+            "scheduled={}, coalesced={}, dispatched={}, rejectedFull={}, throttled={}, recovered={}.",
+            humanLikeEnabled, _botSessions.size(), humanLikeDueDepth, adaptive.currentBudget, adaptive.maxBudget,
+            humanLikeLoopAverageUs, adaptive.targetWorkTimeUs, metrics.inserted, metrics.coalesced,
+            metrics.dispatched, metrics.rejectedFull, adaptive.throttledSamples, adaptive.recoveredSamples);
     }
 
     // Active guild gather orders: check if bot collected the requested item, deposit into guild bank
