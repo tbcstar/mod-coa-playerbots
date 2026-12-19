@@ -517,7 +517,7 @@ bool PreserveSlot(Player* bot, uint8 slot)
     bool const storeInBags = bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) == EQUIP_ERR_OK;
     LoadQueue();
     archivedEntries.insert((uint64(bot->GetGUID().GetCounter()) << 32) | item->GetEntry());
-    CharacterDatabase.DirectExecute("INSERT IGNORE INTO coa_bot_gear_history (guid,slot,item_guid,entry) VALUES ({},{},{},{})",
+    CharacterDatabase.Execute("INSERT IGNORE INTO coa_bot_gear_history (guid,slot,item_guid,entry) VALUES ({},{},{},{})",
         bot->GetGUID().GetCounter(), uint32(slot), item->GetGUID().GetCounter(), item->GetEntry());
     LOG_INFO("module.coa-playerbots", "Bot gear: {} slot {} preserving item {} (guid {}, required level {}, ilvl {}).",
         bot->GetName(), uint32(slot), item->GetEntry(), item->GetGUID().GetCounter(),
@@ -591,7 +591,7 @@ void Command(ChatHandler* handler, std::string const& args)
     }
     if (args == "cancel")
     {
-        CharacterDatabase.DirectExecute("DELETE FROM coa_bot_gear_queue");
+        CharacterDatabase.Execute("DELETE FROM coa_bot_gear_queue");
         pending.clear();
         handler->SendSysMessage(BotStrings::Tr("Bot gear: pending repairs cancelled; completed repairs are kept."));
         return;
@@ -625,7 +625,7 @@ void Command(ChatHandler* handler, std::string const& args)
             pending.push_back(guid);
         } while (result->NextRow());
     if (!values.empty())
-        CharacterDatabase.DirectExecute("INSERT IGNORE INTO coa_bot_gear_queue (guid) VALUES " + values);
+        CharacterDatabase.Execute("INSERT IGNORE INTO coa_bot_gear_queue (guid) VALUES " + values);
     handler->PSendSysMessage(BotStrings::Tr("Bot gear: {} bots queued. Busy bots wait; queue survives restarts. Use status or cancel."), pending.size());
 }
 
@@ -637,7 +637,7 @@ void Queue(Player* bot)
     uint32 guid = bot->GetGUID().GetCounter();
     if (std::find(pending.begin(), pending.end(), guid) != pending.end())
         return;
-    CharacterDatabase.DirectExecute("INSERT IGNORE INTO coa_bot_gear_queue (guid) VALUES ({})", guid);
+    CharacterDatabase.Execute("INSERT IGNORE INTO coa_bot_gear_queue (guid) VALUES ({})", guid);
     pending.push_back(guid);
 }
 
@@ -670,7 +670,7 @@ void Update(uint32 diff)
         return;
     if (!BotMgr::IsBotAccountId(bot->GetSession()->GetAccountId()))
     {
-        CharacterDatabase.DirectExecute("DELETE FROM coa_bot_gear_queue WHERE guid={}", guid);
+        CharacterDatabase.Execute("DELETE FROM coa_bot_gear_queue WHERE guid={}", guid);
         return;
     }
     if (!Ready())
