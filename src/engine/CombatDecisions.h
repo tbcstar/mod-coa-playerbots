@@ -141,6 +141,17 @@ namespace BotAI::Decisions
         return float(f.effective) >= float(f.raw) * MIN_USEFUL_HEAL_FRACTION;
     }
 
+    // A healer that is low on mana only pays for a heal when the target is really down (missing at least the tier floor)
+    // or about to take lethal damage; otherwise the bar keeps its five-second-rule regen window (see BotManaPolicy.h).
+    inline bool HealMeetsManaTier(float deficitFraction, float minimumDeficitFraction, float timeToDieSec, bool lethalBurstIncoming)
+    {
+        if (minimumDeficitFraction <= 0.0f)
+            return true;
+        if (lethalBurstIncoming || timeToDieSec < HEAL_DANGER_TTD_SEC)
+            return true;
+        return deficitFraction >= minimumDeficitFraction;
+    }
+
     // ---------------------------------------------------------------------------------------------------------------------------------
     // Time to die with absorbs, shield value
     // ---------------------------------------------------------------------------------------------------------------------------------

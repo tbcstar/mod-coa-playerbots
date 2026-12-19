@@ -282,6 +282,22 @@ static void InterruptTimingRules()
     CHECK(IsNewCastInstance(2000, 2051));
 }
 
+static void ManaTierGate()
+{
+    // Plenty (floor 0): every cast is allowed.
+    CHECK(HealMeetsManaTier(0.05f, 0.0f, 999.0f, false));
+    // Conserve floor 0.35: a small top-off is refused; a real deficit is paid for.
+    CHECK(!HealMeetsManaTier(0.20f, 0.35f, 999.0f, false));
+    CHECK(HealMeetsManaTier(0.35f, 0.35f, 999.0f, false));
+    // Critical floor 0.55: 50% missing is refused, 55% is paid for.
+    CHECK(!HealMeetsManaTier(0.50f, 0.55f, 999.0f, false));
+    CHECK(HealMeetsManaTier(0.55f, 0.55f, 999.0f, false));
+    // Danger overrides the floor: a lethal burst or a short time-to-die still gets the rescue cast.
+    CHECK(HealMeetsManaTier(0.10f, 0.55f, 999.0f, true));
+    CHECK(HealMeetsManaTier(0.10f, 0.55f, 5.0f, false));
+    CHECK(!HealMeetsManaTier(0.10f, 0.55f, 8.0f, false));
+}
+
 int main()
 {
     RawVersusEffective();
@@ -294,6 +310,7 @@ int main()
     DefensiveBudget();
     InterruptAssignment();
     InterruptTimingRules();
+    ManaTierGate();
     std::printf("combat_decisions_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

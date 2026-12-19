@@ -14,6 +14,7 @@
 
 #include "Player.h"
 #include "engine/AbilityDescriptor.h"
+#include "engine/CombatDecisions.h"
 
 namespace BotAI
 {
@@ -69,6 +70,15 @@ namespace BotAI
 
             float const deficit = maxHealth - float(target->GetHealth());
             return deficit / maxHealth >= floor;
+        }
+
+        // Data-driven healer path: same floors as the legacy fallback, plus a danger override for a target that is
+        // about to die from burst/ticking damage even while its health bar still looks acceptable.
+        inline bool WorthSpending(Tier tier, float deficitFraction, float timeToDieSec, bool lethalBurstIncoming)
+        {
+            if (tier == Tier::Plenty)
+                return true;
+            return Decisions::HealMeetsManaTier(deficitFraction, MinimumDeficitFraction(tier), timeToDieSec, lethalBurstIncoming);
         }
 
         // Ability tags a healer may still spend mana on at this tier. Everything else (buff, totem,

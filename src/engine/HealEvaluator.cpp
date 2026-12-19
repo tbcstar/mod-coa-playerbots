@@ -6,6 +6,7 @@
 
 #include "engine/HealEvaluator.h"
 #include "Config.h"
+#include "engine/BotManaPolicy.h"
 #include "engine/CombatReservations.h"
 #include "engine/DamageTracker.h"
 #include "engine/SpellPredicates.h"
@@ -284,6 +285,25 @@ namespace BotAI
             DamageTracker::SampleIncomingDps(target));
         in.lethalBurstIncoming = BurstWouldBeDangerous(target);
         return Decisions::IsDirectHealWorthCasting(in);
+    }
+
+    bool HealEvaluator::ManaTierAllowsSpend(Player* healer, Player* target)
+    {
+        if (!healer || !target)
+            return false;
+
+        ManaPolicy::Tier const tier = ManaPolicy::TierFor(healer, true);
+        if (tier == ManaPolicy::Tier::Plenty)
+            return true;
+
+        float const maxHealth = float(target->GetMaxHealth());
+        if (maxHealth <= 0.0f)
+            return true;
+
+        float const deficitFraction = (maxHealth - float(target->GetHealth())) / maxHealth;
+        float const timeToDieSec = Decisions::TimeToDieSec(target->GetHealth(), UsableAbsorb(target, ABSORB_HORIZON_MS, 0),
+            DamageTracker::SampleIncomingDps(target));
+        return ManaPolicy::WorthSpending(tier, deficitFraction, timeToDieSec, BurstWouldBeDangerous(target));
     }
 
     float HealEvaluator::BestKnownHealRange(Player* healer, float fallback)

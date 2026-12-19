@@ -56,6 +56,10 @@ namespace BotAI
         // A heal of unknown size is judged as a 15% heal.
         static bool IsDirectHealWorthCasting(Player* healer, Player* target, SpellInfo const* spellInfo);
 
+        // Low-mana gate for the healer role's data-driven casts (direct heals, shields, HoTs): the target has to be
+        // missing the tier's share of its health or be in danger, so a conserving healer stops topping off.
+        static bool ManaTierAllowsSpend(Player* healer, Player* target);
+
         // The absorb shields on `unit` that can be counted on over the next `horizonMs` against damage of `schoolMask` (0 = unknown). An
         // absorb is not health: it lowers what reaches health, it never lowers missing health.
         static uint32 UsableAbsorb(Unit const* unit, uint32 horizonMs, uint32 schoolMask);

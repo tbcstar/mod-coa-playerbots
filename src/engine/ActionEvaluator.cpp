@@ -370,6 +370,17 @@ namespace BotAI
         // A direct heal is only worth its mana when the target needs it and the heal would not mostly overheal; a profile
         // heal with the default maxTargetHpPct of 100 used to land on any ally the urgency ranking liked, full health included.
         // Heals that carry an absorb (Shield tag) are valued for more than their health and keep their own descriptor limits.
+        bool const healingTagged = HasTag(desc.tags, AbilityTag::DirectHeal) || HasTag(desc.tags, AbilityTag::EmergencyHeal) ||
+            HasTag(desc.tags, AbilityTag::Shield) || HasTag(desc.tags, AbilityTag::PeriodicHeal) || HasTag(desc.tags, AbilityTag::AoEHeal);
+        if (ctx.role == BotRole::Healer && healingTagged && bot->IsFriendlyTo(target))
+        {
+            if (Player* healTarget = target->ToPlayer())
+            {
+                if (!HealEvaluator::ManaTierAllowsSpend(bot, healTarget))
+                    return reject("mana tier: target is too healthy for the healer's remaining mana");
+            }
+        }
+
         if ((HasTag(desc.tags, AbilityTag::DirectHeal) || HasTag(desc.tags, AbilityTag::EmergencyHeal)) &&
             !HasTag(desc.tags, AbilityTag::Shield) && bot->IsFriendlyTo(target))
         {
