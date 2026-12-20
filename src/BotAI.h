@@ -16,6 +16,7 @@
 
 class ChatHandler;
 class Player;
+namespace HumanLike { struct PersonaProfile; }
 struct ItemTemplate;
 struct Loot;
 
@@ -66,7 +67,7 @@ namespace BotAI
     // period for a real resurrect, else release spirit and corpse-run; wait at the graveyard
     // instead of corpse-running while in a battleground) -- see BotAI.cpp's
     // UpdateDeathHandling for the full behavior.
-    void Update(Player* bot, uint32 diff);
+    void Update(Player* bot, uint32 diff, bool allowNewAmbientWork = true);
 
     // The corpse-hold policy keeps a bot grouped with a real player lying dead until somebody rezzes
     // it (see DeathReleasePolicy.h). An operator command marks it for release instead of waiting.
@@ -102,6 +103,8 @@ namespace BotAI
     // The bot's persistent personality preferences for gathering and fishing (0-100), used to
     // shape its profession skills at creation the same way they shape its solo intent.
     void GetProfessionLeans(Player* bot, uint8& gathering, uint8& fishing);
+
+    bool GetHumanLikePersona(Player* bot, HumanLike::PersonaProfile& out);
 
     // Profession tools a bot must never part with -- not sold, destroyed, banked or deposited in a
     // guild bank: anything with a TotemCategory (pick, knife, hammer, spanner, axe, inking set,
