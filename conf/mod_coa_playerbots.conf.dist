@@ -7,7 +7,7 @@
 # 允许机器人在队伍或团队中打开尸体并拾取物品和金钱。
 # 默认禁用，以便组队玩家可以自己拾取。单人机器人依然会拾取。
 # 不会改变需求/贪婪掷骰，也不会改变采集和钓鱼的拾取。
-CoaBots.Loot.AutoLootInGroup = 0
+CoaBots.Loot.AutoLootInGroup = 1
 
 #
 #    CoaBots.Enable
@@ -36,7 +36,7 @@ CoaBots.CustomRaces.Enable = 1
 # 决定常驻在线规模。默认 50 = 50 个机器人常驻（填随机本/战场的最小规模），
 # 若把 AutoLogin.MaxCount 调小，务必同步把本值调到不超过它（DefaultCount > MaxCount
 # 会在首次启动时突破上限，因为新建机器人默认「创建即登录」）。
-CoaBots.RandomSpawn.DefaultCount = 350
+CoaBots.RandomSpawn.DefaultCount = 380
 
 # 安全上限：单次 '.botcmd spawnrandom <count>' 调用无论请求多少，一次创建的机器人
 # 都不会超过此数量。每个机器人都是现有 80 级测试角色的同步数据库克隆，
@@ -79,7 +79,7 @@ CoaBots.RandomSpawn.AccountPrefix = "CoaBotHost"
 # 关键约束：首次启动播种时新机器人「创建即登录」，不受本上限约束，因此
 # CoaBots.RandomSpawn.DefaultCount 必须 ≤ 本值，否则空库首次启动会超过 50。
 CoaBots.AutoLoginOnStartup = 1
-CoaBots.AutoLogin.MaxCount = 380
+CoaBots.AutoLogin.MaxCount = 500
 
 # 启动时是否允许「登记表为空自动播种」（仅在上面的 AutoLoginOnStartup = 1 时生效）。
 # 设 0 = 空库时只记录日志、不创建任何机器人。
@@ -177,7 +177,7 @@ CoaBots.BattlegroundAI.FlagWaypoint = 1
 CoaBots.LfgFill.Enable = 1
 # 真实玩家排随机本时的补位（1 = 开，0 = 关）。开启后玩家排队等到下面 WaitMs 仍没有自然匹配，
 # 就用同阵营、等级合适的在线机器人补齐缺位；玩家不想被塞机器人时把它关掉即可。测试服建议 1，线上默认 0。
-CoaBots.LfgFill.PlayerQueue.Enable = 0
+CoaBots.LfgFill.PlayerQueue.Enable = 1
 # 玩家排队后的等待窗口（毫秒）：窗口内若有真实玩家一起匹配成功，补位自动取消。
 CoaBots.LfgFill.PlayerQueue.WaitMs = 15000
 
@@ -200,8 +200,8 @@ CoaBots.TalentBuildsPath = ""
 # 10 级以下的机器人还没有专精。一旦机器人达到 10 级且没有专精，它会从社区构建数据中分配一个专精，
 # 权重倾向于当前在线机器人人口相对于这些目标百分比所短缺的角色（坦克/治疗）；DPS 永远是后备。
 # 如果地下城/团队副本队伍总是缺少坦克或治疗，请提高 TankTargetPct/HealerTargetPct。
-CoaBots.SpecBalance.TankTargetPct = 20
-CoaBots.SpecBalance.HealerTargetPct = 20
+CoaBots.SpecBalance.TankTargetPct = 30
+CoaBots.SpecBalance.HealerTargetPct = 30
 
 # 坦/奶硬保底：机器人在登录时选专精（BotTalentBuilds），先把这些保底槽位填满，再按上面的
 # 百分比目标分配 DPS。50 人默认值 = 10 坦 / 10 奶 / 30 DPS，正好是 10 个 5 人队（1T1H3D），
@@ -272,7 +272,7 @@ CoaBots.Healer.CriticalHealPct = 50
 # 以及目标可以比自身等级高多少级后会被视为太危险而跳过。
 # 如果空闲机器人在离你预期较远的地方打怪，请降低 SearchRadius；
 # 如果它们挑起打不赢的战斗，请降低 MaxLevelAbove。
-CoaBots.Grind.SearchRadius = 30
+CoaBots.Grind.SearchRadius = 20
 CoaBots.Grind.MaxLevelAbove = 3
 
 # 环境世界行为 (src/world/BotWorldBehavior.cpp)：为空闲、未组队的机器人提供一个具体的差事 --
@@ -292,7 +292,7 @@ CoaBots.World.AreaRadius = 350
 
 # 将所有差事状态转换（选择 / 到达 / 完成 / 过期 / 恢复）记录到
 # module.coa-playerbots.world 日志类别。调整时很有用，数千机器人时很吵。
-CoaBots.World.VerboseLog = 0
+CoaBots.World.VerboseLog = 1
 
 # `.botcmd spawnleveled` 的等级分布：逗号分隔的 "low-high:weight" 括号。
 # 默认不生成 1-20 级常驻机器人（1 级机器人既不进副本也占在线名额）：98% 21-60，1% 61-79，1% 80。
@@ -983,7 +983,7 @@ CoaBots.Pool.ReleaseOnPartyEnd = 1
 # 填充型机器人（随机本 / 战场填充）不受此键影响：副本或战场一结束就立即回池。
 # 0 = 立即回池（旧行为）；默认 600（10 分钟）。
 ########################################################################
-CoaBots.Pool.PartyLeaveDelaySeconds = 600
+CoaBots.Pool.PartyLeaveDelaySeconds = 60
 
 ########################################################################
 # HumanLike 调度与人格 (实验性，总开关默认关闭)
@@ -1017,7 +1017,7 @@ CoaBots.HumanLike.AmbientTargetWorkUs = 1500
 ########################################################################
 # 1 = 定期输出 HumanLike scheduler 指标行（module.coa-playerbots 日志）；默认关闭。
 ########################################################################
-CoaBots.HumanLike.MetricsLogEnable = 0
+CoaBots.HumanLike.MetricsLogEnable = 1
 
 ########################################################################
 # 指标输出间隔（毫秒，10000-600000，默认 60000）。
